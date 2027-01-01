@@ -11,6 +11,8 @@ use std::{
 };
 
 pub const PORT: u16 = 1255;
+/// Hard maximum: louder than this is never set, whatever the settings say.
+pub const MAX_VOLUME: u8 = 60;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(6);
 const HEARTBEAT: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(3);
@@ -81,7 +83,7 @@ impl Speaker {
             connection: 0,
             pid: 0,
             input_stale: false,
-            state: State { limit: limit.min(100), ..State::default() },
+            state: State { limit: limit.min(MAX_VOLUME), ..State::default() },
             on_update: Box::new(on_update),
         };
         thread::spawn(move || worker.run(target));
@@ -223,7 +225,7 @@ impl Worker {
     fn queue(&mut self, command: Command) {
         match command {
             // Applied at once, so a lower limit also covers commands that still wait.
-            Command::Limit(limit) => self.change(|state| state.limit = limit.min(100)),
+            Command::Limit(limit) => self.change(|state| state.limit = limit.min(MAX_VOLUME)),
             Command::Volume(_) => {
                 self.waiting.retain(|waiting| !matches!(waiting, Command::Volume(_)));
                 self.waiting.push_back(command);
@@ -257,7 +259,7 @@ impl Worker {
 
     /// The only place that changes the volume, so the limit cannot be bypassed.
     fn set_volume(&mut self, level: i16) -> Result<()> {
-        let level = level.clamp(0, self.state.limit.into()) as u8;
+        let level = level.clamp(0, self.state.limit.min(MAX_VOLUME).into()) as u8;
         self.request("player/set_volume", &format!("pid={}&level={level}", self.pid))?;
         self.change(|state| state.volume = level);
         Ok(())

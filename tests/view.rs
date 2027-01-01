@@ -1,6 +1,6 @@
 use denon_widget::{
     heos::{Command, Input, State},
-    view::{HEIGHT, Model, WIDTH, Widget},
+    view::{Model, WIDTH, Widget, height},
 };
 use gpui::{AppContext, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 use std::{cell::RefCell, rc::Rc};
@@ -24,8 +24,8 @@ fn open(connected: bool, cx: &mut TestAppContext) -> (Entity<Model>, Sent, &mut 
         send: Box::new(move |command| log.borrow_mut().push(command)),
     });
     let shared = model.clone();
-    let (_, cx) = cx.add_window_view(|window, cx| Widget::new(shared, window, cx));
-    cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+    let (_, cx) = cx.add_window_view(|window, cx| Widget::new(shared, true, window, cx));
+    cx.simulate_resize(size(px(WIDTH), px(height(5))));
     cx.run_until_parked();
     (model, sent, cx)
 }
@@ -52,7 +52,7 @@ fn everything_fits_in_the_window(cx: &mut TestAppContext) {
     let (_, _, cx) = open(true, cx);
     for id in ["hide", "mute", "up", "slider", "inputs/cd", "inputs/optical_in_1", "inputs/analog_in_1"] {
         let bounds = cx.debug_bounds(id).unwrap();
-        assert!(bounds.right() <= px(WIDTH - 8.) && bounds.bottom() <= px(HEIGHT - 12.), "{id}: {bounds:?}");
+        assert!(bounds.right() <= px(WIDTH - 8.) && bounds.bottom() <= px(height(5) - 12.), "{id}: {bounds:?}");
     }
 }
 

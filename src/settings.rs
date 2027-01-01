@@ -1,11 +1,15 @@
+use crate::heos::MAX_VOLUME;
 use serde_json::{Value, json};
 use std::{env, fs, net::SocketAddr, path::PathBuf};
 
-pub const LIMITS: [u8; 7] = [20, 30, 40, 50, 60, 80, 100];
+pub const LIMITS: [u8; 5] = [20, 30, 40, 50, MAX_VOLUME];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub limit: u8,
+    /// A free window instead of the panel at the tray icon.
+    pub floating: bool,
+    /// Only for the free window.
     pub on_top: bool,
     pub speaker: Option<SocketAddr>,
     pub position: Option<(f32, f32)>,
@@ -13,7 +17,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { limit: 40, on_top: true, speaker: None, position: None }
+        Self { limit: MAX_VOLUME, floating: false, on_top: true, speaker: None, position: None }
     }
 }
 
@@ -30,6 +34,7 @@ impl Settings {
                 .as_u64()
                 .and_then(|limit| LIMITS.into_iter().find(|allowed| u64::from(*allowed) == limit))
                 .unwrap_or(default.limit),
+            floating: value["floating"].as_bool().unwrap_or(default.floating),
             on_top: value["on_top"].as_bool().unwrap_or(default.on_top),
             speaker: value["speaker"].as_str().and_then(|text| text.parse().ok()),
             position: value["x"].as_f64().zip(value["y"].as_f64()).map(|(x, y)| (x as f32, y as f32)),
@@ -39,6 +44,7 @@ impl Settings {
     pub fn to_json(&self) -> String {
         json!({
             "limit": self.limit,
+            "floating": self.floating,
             "on_top": self.on_top,
             "speaker": self.speaker.map(|address| address.to_string()),
             "x": self.position.map(|position| position.0),

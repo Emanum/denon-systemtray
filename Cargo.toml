@@ -1,6 +1,6 @@
 [package]
 name = "denon-widget"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Desktop widget for volume and input control of Denon HEOS speakers"
 
@@ -22,3 +22,6 @@ gpui = { version = "0.3", default-features = false, features = ["test-support"] 
 [profile.release]
 lto = "thin"
 strip = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"

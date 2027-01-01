@@ -1,15 +1,22 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod mac;
+
 use denon_widget::{
     heos::{Command, Speaker, State, Target, Update},
     settings::{LIMITS, Settings},
-    view::{self, HEIGHT, Model, WIDTH, Widget},
+    view::{self, Model, WIDTH, Widget},
 };
 use gpui::{
     ActivationPolicy, App, AppContext, Bounds, Entity, Global, QuitMode, Task, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, Pixels, Size, point, px, size,
 };
-use std::{env, sync::Arc, time::Duration};
+use std::{
+    env,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
@@ -27,6 +34,8 @@ struct Desktop {
     model: Entity<Model>,
     window: Option<WindowHandle<Widget>>,
     opening: bool,
+    /// When the panel last closed because the user clicked elsewhere.
+    dismissed: Option<Instant>,
     tray: TrayIcon,
     saving: Option<Task<()>>,
 }
@@ -34,7 +43,14 @@ struct Desktop {
 impl Global for Desktop {}
 
 fn main() {
-    gpui_platform::application().with_quit_mode(QuitMode::Explicit).run(|cx: &mut App| {
+    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    // macOS: opening the app again while it runs.
+    app.on_reopen(|cx| {
+        if cx.has_global::<Desktop>() && !is_open(cx) {
+            show(cx);
+        }
+    });
+    app.run(|cx: &mut App| {
         cx.set_activation_policy(ActivationPolicy::Accessory); // no Dock icon
         view::bind_keys(cx);
         let settings = Settings::load();
@@ -76,8 +92,10 @@ fn main() {
             .with_menu_on_left_click(false)
             .build()
             .expect("could not create the tray icon");
-        cx.set_global(Desktop { settings, speaker, model, window: None, opening: false, tray, saving: None });
-        show(cx);
+        cx.set_global(Desktop { settings, speaker, model, window: None, opening: false, dismissed: None, tray, saving: None });
+        if cx.global::<Desktop>().settings.floating {
+            show(cx);
+        }
 
         cx.spawn(async move |cx| {
             while let Ok(event) = events.recv().await {
@@ -106,9 +124,14 @@ fn handle(event: Event, cx: &mut App) {
         Event::Toggle => toggle(cx),
         Event::Menu(id) => match id.as_str() {
             "toggle" => toggle(cx),
+            // The kind of window is fixed at creation, so open it again.
+            "floating" => {
+                change(cx, |settings| settings.floating = !settings.floating);
+                hide(cx);
+                show(cx);
+            }
             "on_top" => {
                 change(cx, |settings| settings.on_top = !settings.on_top);
-                // The window kind is fixed at creation, so open it again.
                 if hide(cx) {
                     show(cx);
                 }
@@ -136,9 +159,19 @@ fn change(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
 }
 
 fn toggle(cx: &mut App) {
+    // A click on the icon already closes the panel by taking its focus; do not open it again.
+    let dismissed = cx.global_mut::<Desktop>().dismissed.take();
+    if dismissed.is_some_and(|at| at.elapsed() < Duration::from_millis(400)) {
+        return;
+    }
     if !hide(cx) {
         show(cx);
     }
+}
+
+fn is_open(cx: &mut App) -> bool {
+    let window = cx.global::<Desktop>().window;
+    window.is_some_and(|window| window.update(cx, |_, _, _| ()).is_ok())
 }
 
 /// Returns whether the window was open.
@@ -153,32 +186,40 @@ fn show(cx: &mut App) {
         return;
     }
     let (model, settings) = (desktop.model.clone(), desktop.settings.clone());
-    let size = size(px(WIDTH), px(HEIGHT));
-    let saved = settings.position.map(|(x, y)| Bounds::new(point(px(x), px(y)), size));
-    // Use the saved position only if that screen is still connected.
-    let saved = saved.filter(|saved| cx.displays().iter().any(|display| display.bounds().contains(&saved.center())));
-    let bounds = saved.unwrap_or_else(|| {
-        let screen = cx.primary_display().map(|display| display.bounds()).unwrap_or_default();
-        Bounds::new(point(screen.right() - size.width - px(20.), screen.top() + px(50.)), size)
-    });
+    let floating = settings.floating;
+    let size = size(px(WIDTH), px(view::height(model.read(cx).state.inputs.len())));
+    let bounds = if floating { window_bounds(&settings, size, cx) } else { panel_bounds(size, cx) };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
-        kind: if settings.on_top { WindowKind::PopUp } else { WindowKind::Normal },
+        kind: if settings.on_top || !floating { WindowKind::PopUp } else { WindowKind::Normal },
         is_resizable: false,
         is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
+        window_background: WindowBackgroundAppearance::Blurred,
         ..WindowOptions::default()
     };
-    let window = cx.open_window(options, |window, cx| {
+    let window = cx.open_window(options, move |window, cx| {
         window.set_window_title("Denon Widget");
         cx.new(|cx| {
-            cx.observe_window_bounds(window, |_, window, cx| {
-                let origin = window.bounds().origin;
-                remember((origin.x.into(), origin.y.into()), cx);
-            })
-            .detach();
-            Widget::new(model, window, cx)
+            if floating {
+                cx.observe_window_bounds(window, |_, window, cx| {
+                    let origin = window.bounds().origin;
+                    remember((origin.x.into(), origin.y.into()), cx);
+                })
+                .detach();
+            } else {
+                let mut was_active = false;
+                cx.observe_window_activation(window, move |_, window, cx| {
+                    if window.is_window_active() {
+                        was_active = true;
+                    } else if was_active {
+                        cx.global_mut::<Desktop>().dismissed = Some(Instant::now());
+                        window.remove_window();
+                    }
+                })
+                .detach();
+            }
+            Widget::new(model, floating, window, cx)
         })
     });
     cx.spawn(async move |cx| {
@@ -193,6 +234,40 @@ fn show(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// The free window: where the user left it, else the top right corner.
+fn window_bounds(settings: &Settings, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    let saved = settings.position.map(|(x, y)| Bounds::new(point(px(x), px(y)), size));
+    // Use the saved position only if that screen is still connected.
+    let saved = saved.filter(|saved| cx.displays().iter().any(|display| display.bounds().contains(&saved.center())));
+    saved.unwrap_or_else(|| {
+        let screen = screen(cx);
+        Bounds::new(point(screen.right() - size.width - px(20.), screen.top() + px(20.)), size)
+    })
+}
+
+/// The panel: under the menu bar icon, or in the corner where Windows shows its own panels.
+fn panel_bounds(size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    const MARGIN: Pixels = px(10.);
+    #[cfg(target_os = "macos")]
+    if let Some(icon) = mac::tray_bounds(&cx.global::<Desktop>().tray) {
+        let displays = cx.displays();
+        let screen = displays.iter().map(|display| display.bounds()).find(|bounds| bounds.contains(&icon.center()));
+        let screen = screen.unwrap_or_else(|| self::screen(cx));
+        let left = (icon.center().x - size.width / 2.)
+            .min(screen.right() - size.width - MARGIN)
+            .max(screen.left() + MARGIN);
+        return Bounds::new(point(left, icon.bottom() + px(6.)), size);
+    }
+    let screen = screen(cx);
+    let top = if cfg!(windows) { screen.bottom() - size.height - MARGIN } else { screen.top() + MARGIN };
+    Bounds::new(point(screen.right() - size.width - MARGIN, top), size)
+}
+
+/// The main screen without menu bar, Dock or taskbar.
+fn screen(cx: &App) -> Bounds<Pixels> {
+    cx.primary_display().map(|display| display.visible_bounds()).unwrap_or_default()
 }
 
 /// Saves the position once the window has stopped moving.
@@ -220,7 +295,8 @@ fn menu(settings: &Settings) -> Menu {
         &MenuItem::with_id("toggle", "Show or hide", true, None),
         &PredefinedMenuItem::separator(),
         &limits,
-        &CheckMenuItem::with_id("on_top", "Always on top", true, settings.on_top, None),
+        &CheckMenuItem::with_id("floating", "Floating window", true, settings.floating, None),
+        &CheckMenuItem::with_id("on_top", "Always on top", settings.floating, settings.on_top, None),
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id("quit", "Quit", true, None),
     ])

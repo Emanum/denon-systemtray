@@ -81,6 +81,16 @@ fn never_sets_a_volume_above_the_limit() {
 }
 
 #[test]
+fn no_setting_gets_past_the_hard_maximum() {
+    let setup = Setup::new(255);
+    setup.speaker.send(Command::Limit(100));
+    setup.speaker.send(Command::Volume(100));
+    let state = setup.until(|state| state.volume == 60);
+    assert_eq!(state.limit, 60);
+    assert!(setup.volumes().iter().all(|level| *level <= 60));
+}
+
+#[test]
 fn follows_changes_made_elsewhere() {
     let setup = Setup::new(40);
     let mut remote = TcpStream::connect(setup.address).unwrap();
@@ -104,8 +114,8 @@ fn switches_only_to_known_inputs() {
 
 #[test]
 fn settings_survive_a_round_trip_and_garbage() {
-    let settings = Settings { limit: 30, on_top: false, speaker: "10.0.0.2:1255".parse().ok(), position: Some((5.0, 6.0)) };
+    let settings = Settings { limit: 30, floating: true, on_top: false, speaker: "10.0.0.2:1255".parse().ok(), position: Some((5.0, 6.0)) };
     assert_eq!(Settings::parse(&settings.to_json()), settings);
     assert_eq!(Settings::parse("nonsense"), Settings::default());
-    assert_eq!(Settings::parse(r#"{"limit": 300}"#).limit, 40);
+    assert_eq!(Settings::parse(r#"{"limit": 100}"#).limit, 60);
 }
