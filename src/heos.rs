@@ -1,9 +1,10 @@
 //! HEOS CLI client (TCP port 1255). One worker thread owns the connection.
+//! HEOS has no power command, so that goes through Denon's own protocol (TCP port 23).
 use crate::discovery;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{SocketAddr, TcpStream},
     sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     thread,
@@ -11,11 +12,15 @@ use std::{
 };
 
 pub const PORT: u16 = 1255;
+const POWER_PORT: u16 = 23;
 /// The top of the HEOS volume range.
 pub const MAX_VOLUME: u8 = 100;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(6);
 const HEARTBEAT: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(3);
+/// How long the volume is watched after power on: a speaker that is still starting reports 0.
+const WAKING: Duration = Duration::from_secs(15);
+const WAKING_POLL: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Input {
@@ -27,6 +32,8 @@ pub struct Input {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub connected: bool,
+    /// None if the speaker has no power control.
+    pub power: Option<bool>,
     pub name: String,
     /// What the speaker reports, 0-100.
     pub volume: u8,
@@ -38,8 +45,21 @@ pub struct State {
     pub limit: u8,
 }
 
+impl State {
+    pub fn standby(&self) -> bool {
+        self.power == Some(false)
+    }
+
+    /// Volume, mute and input can be changed.
+    pub fn ready(&self) -> bool {
+        self.connected && !self.standby()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    /// On, or standby.
+    Power(bool),
     Volume(u8),
     /// Relative to what the speaker last reported.
     Step(i8),
@@ -83,6 +103,10 @@ impl Speaker {
             connection: 0,
             pid: 0,
             input_stale: false,
+            power_address: None,
+            power_stale: false,
+            power_checked: Instant::now(),
+            waking: None,
             state: State { limit: limit.min(MAX_VOLUME), ..State::default() },
             on_update: Box::new(on_update),
         };
@@ -103,6 +127,12 @@ enum Failure {
     Disconnected(String),
 }
 
+struct Waking {
+    until: Instant,
+    /// Turned on by this widget, so the limit applies to the volume it wakes up with.
+    ours: bool,
+}
+
 struct Worker {
     inbox: Receiver<Message>,
     lines: Sender<Message>,
@@ -111,6 +141,10 @@ struct Worker {
     connection: u64,
     pid: i64,
     input_stale: bool,
+    power_address: Option<SocketAddr>,
+    power_stale: bool,
+    power_checked: Instant,
+    waking: Option<Waking>,
     state: State,
     on_update: Box<dyn Fn(Update) + Send>,
 }
@@ -157,6 +191,9 @@ impl Worker {
             let _ = lines.send(Message::Closed(connection));
         });
         self.stream = Some(stream);
+        // The simulated speaker answers both protocols on one port.
+        let power_port = if address.port() == PORT { POWER_PORT } else { address.port() };
+        self.power_address = Some(SocketAddr::new(address.ip(), power_port));
 
         let reply = self.request("player/get_players", "")?;
         let players = reply["payload"].as_array().cloned().unwrap_or_default();
@@ -172,6 +209,7 @@ impl Worker {
         // Subscribe before reading, so a change in between is not missed.
         self.request("system/register_for_change_events", "enable=on")?;
         let inputs = self.read_inputs(&name)?;
+        self.refresh_power();
         self.refresh_volume()?;
         self.refresh_input()?;
 
@@ -187,10 +225,10 @@ impl Worker {
 
         loop {
             match self.next_command()? {
-                Some(command) => match self.execute(command) {
-                    Err(Failure::Rejected(why)) => eprintln!("rejected: {why}"),
-                    other => other?,
-                },
+                Some(command) => {
+                    let result = self.execute(command);
+                    lenient(result)?;
+                }
                 None => drop(self.request("system/heart_beat", "")?),
             }
         }
@@ -201,13 +239,20 @@ impl Worker {
         self.collect_waiting()?;
         loop {
             if std::mem::take(&mut self.input_stale) {
-                self.refresh_input()?;
+                let result = self.refresh_input();
+                lenient(result)?;
             }
+            if std::mem::take(&mut self.power_stale) || self.power_checked.elapsed() >= HEARTBEAT {
+                self.refresh_power();
+            }
+            self.watch_waking()?;
             if let Some(command) = self.waiting.pop_front() {
                 return Ok(Some(command));
             }
-            match self.inbox.recv_timeout(HEARTBEAT) {
+            let wait = if self.waking.is_some() { WAKING_POLL } else { HEARTBEAT };
+            match self.inbox.recv_timeout(wait) {
                 Ok(message) => drop(self.handle(message)?),
+                Err(RecvTimeoutError::Timeout) if self.waking.is_some() => {}
                 Err(RecvTimeoutError::Timeout) => return Ok(None),
                 Err(error) => return Err(gone(error)),
             }
@@ -236,7 +281,11 @@ impl Worker {
 
     fn execute(&mut self, command: Command) -> Result<()> {
         let pid = self.pid;
+        if self.state.standby() && !matches!(command, Command::Power(_)) {
+            return Err(Failure::Rejected(format!("{command:?}: the speaker is in standby")));
+        }
         match command {
+            Command::Power(on) => self.set_power(on),
             Command::Volume(level) => self.set_volume(level.into()),
             Command::Step(step) => self.set_volume(i16::from(self.state.volume) + i16::from(step)),
             Command::Mute(muted) => {
@@ -255,6 +304,68 @@ impl Worker {
             }
             Command::Limit(_) => Ok(()),
         }
+    }
+
+    fn set_power(&mut self, on: bool) -> Result<()> {
+        // Set first: the speaker may wake up even if its answer gets lost.
+        self.waking = on.then(|| Waking { until: Instant::now() + WAKING, ours: true });
+        let answer = self.ask_power(if on { "PWON" } else { "PWSTANDBY" }, Some(on));
+        if answer.is_some() {
+            self.change(|state| state.power = answer);
+        }
+        self.input_stale = true;
+        if answer == Some(on) { Ok(()) } else { Err(Failure::Rejected(format!("power {on}: no confirmation"))) }
+    }
+
+    /// After power on: follows the volume until it is real, and brings it down to the limit.
+    fn watch_waking(&mut self) -> Result<()> {
+        let Some(Waking { until, ours }) = self.waking else { return Ok(()) };
+        if Instant::now() >= until {
+            self.waking = None;
+            self.input_stale = true;
+            return Ok(());
+        }
+        let result = self.refresh_volume();
+        lenient(result)?;
+        if ours && self.state.volume > self.state.limit {
+            let result = self.set_volume(self.state.limit.into());
+            lenient(result)?;
+        }
+        Ok(())
+    }
+
+    fn refresh_power(&mut self) {
+        self.power_checked = Instant::now();
+        // No answer keeps the last state: another remote may be using the port.
+        let Some(on) = self.ask_power("PW?", None) else { return };
+        if on && self.state.standby() && self.waking.is_none() {
+            self.waking = Some(Waking { until: Instant::now() + WAKING, ours: false });
+        }
+        self.change(|state| state.power = Some(on));
+    }
+
+    /// Sends one power command and returns the state the speaker answers with.
+    /// The connection is closed again, since some models accept only one.
+    fn ask_power(&self, command: &str, wanted: Option<bool>) -> Option<bool> {
+        let mut stream = TcpStream::connect_timeout(&self.power_address?, Duration::from_secs(1)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_millis(500))).ok()?;
+        stream.write_all(format!("{command}\r").as_bytes()).ok()?;
+        let deadline = Instant::now() + Duration::from_secs(if wanted.is_some() { 3 } else { 1 });
+        let (mut text, mut buffer) = (Vec::new(), [0; 512]);
+        let mut state = None;
+        while Instant::now() < deadline {
+            match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => text.extend_from_slice(&buffer[..count]),
+                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+                Err(_) => break,
+            }
+            state = power_state(&text).or(state);
+            if state.is_some() && (wanted.is_none() || state == wanted) {
+                break;
+            }
+        }
+        state
     }
 
     /// The only place that changes the volume, so the limit cannot be bypassed.
@@ -345,6 +456,9 @@ impl Worker {
             return Ok(Some(reply));
         }
         if field(&reply, "pid") == Some(self.pid.to_string().as_str()) {
+            // Going to standby shows up as volume 0 and muted; in standby any event may mean power on.
+            let silent = field(&reply, "level") == Some("0") && field(&reply, "mute") == Some("on");
+            self.power_stale |= self.state.power.is_some() && (silent || self.state.standby());
             match command {
                 "event/player_volume_changed" => self.change(|state| {
                     state.volume = number(&reply, "level").unwrap_or(state.volume);
@@ -368,6 +482,28 @@ impl Worker {
     fn publish(&self) {
         (self.on_update)(Update::State(self.state.clone()));
     }
+}
+
+/// A refused request is only worth a note; a lost connection ends the session.
+fn lenient(result: Result<()>) -> Result<()> {
+    match result {
+        Err(Failure::Rejected(why)) => {
+            eprintln!("rejected: {why}");
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// The newest power state in what the speaker sent, e.g. "PWON\r".
+fn power_state(text: &[u8]) -> Option<bool> {
+    let text = String::from_utf8_lossy(text);
+    let complete = &text[..text.rfind('\r')?];
+    complete.split('\r').rev().find_map(|line| match line.trim() {
+        "PWON" => Some(true),
+        "PWSTANDBY" => Some(false),
+        _ => None,
+    })
 }
 
 fn gone(error: impl std::fmt::Display) -> Failure {

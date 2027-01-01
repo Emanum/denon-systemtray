@@ -13,6 +13,8 @@ const PADDING: f32 = 10.;
 const GAP: f32 = 10.;
 const INPUTS_PER_ROW: usize = 5;
 const INPUT_ROW: f32 = 58.;
+/// Opacity of what cannot be used in standby.
+const OFF: f32 = 0.4;
 
 actions!(denon_widget, [FocusNext, FocusPrevious, Close]);
 
@@ -124,7 +126,8 @@ impl Widget {
 
     fn send(&self, command: Command, cx: &App) {
         let model = self.model.read(cx);
-        if model.state.connected {
+        let usable = if matches!(command, Command::Power(_)) { model.state.connected } else { model.state.ready() };
+        if usable {
             (model.send)(command);
         }
     }
@@ -139,12 +142,17 @@ impl Widget {
             .child(
                 div()
                     .window_control_area(WindowControlArea::Drag)
-                    .flex_1()
+                    .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .child(name),
             )
-            .child(if state.connected {
+            // Not inside a drag area: Windows would take its clicks for moving the window.
+            .children(state.power.filter(|_| state.connected).map(|on| self.power(on, theme, cx).ml_1()))
+            .child(div().window_control_area(WindowControlArea::Drag).flex_1().h_full())
+            .child(if state.connected && state.standby() {
+                div().text_size(px(12.)).text_color(theme.soft).child("Off")
+            } else if state.connected {
                 div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(shown.to_string())
             } else {
                 div().text_size(px(12.)).text_color(theme.soft).child("Searching…")
@@ -178,10 +186,11 @@ impl Widget {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .when(state.standby(), |row| row.opacity(OFF))
                     .child(self.mute(state, theme, cx))
                     .child(slider(
                         &self.drag,
-                        Look { label: "Volume", shown, range: 0..=state.limit, enabled: state.connected, pale: state.muted },
+                        Look { label: "Volume", shown, range: 0..=state.limit, enabled: state.ready(), pale: state.muted },
                         theme,
                         cx,
                     ))
@@ -189,12 +198,21 @@ impl Widget {
             )
     }
 
+    fn power(&self, on: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        round("power".into(), 24., rgba(0x00000000), true, theme)
+            .border_color(rgba(0x00000000))
+            .aria_label("Power")
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .on_click(cx.listener(move |widget, _, _, cx| widget.send(Command::Power(!on), cx)))
+            .child(icon!("power").size(px(15.)).text_color(if on { theme.soft } else { theme.text }))
+    }
+
     /// The speaker icon in front of the slider.
     fn mute(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = state.muted && state.connected;
+        let muted = state.muted && state.ready();
         let background = if muted { theme.on } else { rgba(0x00000000) };
         let icon = if muted { icon!("mute") } else { icon!("low") };
-        round("mute".into(), 28., background, state.connected, theme)
+        round("mute".into(), 28., background, state.ready(), theme)
             .border_color(rgba(0x00000000))
             // Lines the icon up with the text above it.
             .ml(px(-5.))
@@ -210,9 +228,9 @@ impl Widget {
     fn inputs(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = state.inputs.chunks(INPUTS_PER_ROW).map(|row| {
             let tiles = row.iter().map(|input| {
-                let selected = state.connected && state.current_input.as_ref() == Some(&input.id);
+                let selected = state.ready() && state.current_input.as_ref() == Some(&input.id);
                 let id = input.id.clone();
-                let circle = round(id.clone().into(), 40., if selected { theme.on } else { theme.track }, state.connected, theme)
+                let circle = round(id.clone().into(), 40., if selected { theme.on } else { theme.track }, state.ready(), theme)
                     .aria_label(input.name.clone())
                     .aria_toggled(if selected { Toggled::True } else { Toggled::False })
                     .when(selected, |circle| circle.hover(|style| style.opacity(0.9)))
@@ -235,7 +253,7 @@ impl Widget {
                             .child(input.name.clone()),
                     )
             });
-            div().flex().justify_between().children(tiles)
+            div().flex().justify_between().when(state.standby(), |row| row.opacity(OFF)).children(tiles)
         });
         card(theme)
             .flex_1()

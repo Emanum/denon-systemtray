@@ -58,7 +58,7 @@ fn connecting_reads_the_state_and_changes_nothing() {
     assert_eq!(state.inputs.len(), 5);
     assert_eq!(state.inputs[2], Input { id: "inputs/optical_in_1".into(), name: "Optical 1".into() });
     let log = setup.fake.lock().unwrap().log.clone();
-    let writes: Vec<_> = log.iter().filter(|line| line.contains("/set_") || line.contains("play_input")).collect();
+    let writes: Vec<_> = log.iter().filter(|line| line.contains("/set_") || line.contains("play_input") || line.starts_with("PW") && *line != "PW?").collect();
     assert_eq!(writes, ["heos://player/set_mute?pid=-5&state=on"]);
 }
 
@@ -112,6 +112,56 @@ fn switches_only_to_known_inputs() {
     setup.until(|state| state.current_input.as_deref() == Some("inputs/tuner"));
     let log = setup.fake.lock().unwrap().log.clone();
     assert_eq!(log.iter().filter(|line| line.contains("play_input")).count(), 1);
+}
+
+#[test]
+fn waking_up_brings_the_volume_down_to_the_limit() {
+    let setup = Setup::new(40);
+    let mut remote = TcpStream::connect(setup.address).unwrap();
+    remote.write_all(b"heos://player/set_volume?pid=-5&level=75\r\n").unwrap();
+    setup.until(|state| state.volume == 75);
+    setup.speaker.send(Command::Power(false));
+    setup.until(|state| state.standby() && state.volume == 0);
+    setup.speaker.send(Command::Power(true));
+    setup.until(|state| state.power == Some(true));
+    setup.until(|state| state.volume == 40);
+    assert_eq!(setup.volumes(), [75, 40]);
+}
+
+#[test]
+fn waking_up_leaves_a_volume_within_the_limit() {
+    let setup = Setup::new(40);
+    setup.speaker.send(Command::Power(false));
+    setup.until(|state| state.standby() && state.volume == 0);
+    setup.speaker.send(Command::Power(true));
+    setup.until(|state| state.volume == 20 && !state.muted);
+    assert!(setup.volumes().is_empty());
+}
+
+#[test]
+fn standby_accepts_only_power_on() {
+    let setup = Setup::new(40);
+    setup.speaker.send(Command::Power(false));
+    setup.until(State::standby);
+    for command in [Command::Volume(30), Command::Step(1), Command::Mute(false), Command::Input("inputs/cd".into())] {
+        setup.speaker.send(command);
+    }
+    setup.speaker.send(Command::Power(true));
+    setup.until(|state| state.power == Some(true));
+    let log = setup.fake.lock().unwrap().log.clone();
+    assert!(!log.iter().any(|line| line.contains("/set_") || line.contains("play_input")), "{log:?}");
+}
+
+#[test]
+fn follows_power_changes_made_elsewhere_without_touching_the_volume() {
+    let setup = Setup::new(10);
+    let mut remote = TcpStream::connect(setup.address).unwrap();
+    remote.write_all(b"PWSTANDBY\r").unwrap();
+    setup.until(State::standby);
+    remote.write_all(b"PWON\r").unwrap();
+    setup.until(|state| state.ready() && state.volume == 20);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(setup.volumes().is_empty());
 }
 
 #[test]

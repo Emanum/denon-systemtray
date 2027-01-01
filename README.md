@@ -1,6 +1,6 @@
 # Denon Widget
 
-Small desktop widget for Denon HEOS speakers (built for a Denon CEOL): volume, mute and input.
+Small desktop widget for Denon HEOS speakers (built for a Denon CEOL): power, volume, mute and input.
 Written in Rust with [GPUI](https://gpui.rs), one codebase for macOS and Windows.
 
 ## Download
@@ -23,6 +23,8 @@ GitHub builds both apps on every push: open the latest run under
   floating window instead of the panel.
 - The widget never *sets* a volume above the maximum. It is 60 at first and can be set
   from 10 to 100. The HEOS app and remote are not restricted.
+- The power button next to the name switches between on and standby. A speaker wakes up at its own last volume;
+  if the widget turned it on and that is above the maximum, the widget turns it down right after.
 
 ## Test without a speaker
 
@@ -34,7 +36,7 @@ With `DENON_ADDR` set, the widget never searches the network.
 
 ## Code
 
-- `src/heos.rs`: HEOS protocol client, enforces the maximum volume
+- `src/heos.rs`: HEOS and power protocol client, enforces the maximum volume
 - `src/discovery.rs`: finds the speaker via SSDP
 - `src/view.rs`: what the widget looks like
 - `src/settings_view.rs`: the settings window

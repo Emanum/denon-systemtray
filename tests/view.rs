@@ -17,6 +17,7 @@ fn open(connected: bool, cx: &mut TestAppContext) -> (Entity<Model>, Sent, &mut 
     let model = cx.new(|_| Model {
         state: State {
             connected,
+            power: Some(true),
             name: "Room".into(),
             volume: 20,
             muted: false,
@@ -55,7 +56,7 @@ fn buttons_send_their_command(cx: &mut TestAppContext) {
 #[gpui::test]
 fn everything_fits_in_the_window(cx: &mut TestAppContext) {
     let (_, _, cx) = open(true, cx);
-    for id in ["hide", "mute", "slider", "settings", "inputs/cd", "inputs/optical_in_1", "inputs/analog_in_1"] {
+    for id in ["power", "hide", "mute", "slider", "settings", "inputs/cd", "inputs/optical_in_1", "inputs/analog_in_1"] {
         let bounds = cx.debug_bounds(id).unwrap();
         assert!(bounds.right() <= px(WIDTH - 8.) && bounds.bottom() <= px(height(5) - 12.), "{id}: {bounds:?}");
     }
@@ -92,6 +93,7 @@ fn sends_nothing_while_disconnected(cx: &mut TestAppContext) {
     for id in ["mute", "slider", "inputs/cd"] {
         click(id, cx);
     }
+    assert!(cx.debug_bounds("power").is_none());
     assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
 }
 
@@ -100,4 +102,30 @@ fn the_gear_opens_the_settings_even_without_a_speaker(cx: &mut TestAppContext) {
     let (_, _, cx) = open(false, cx);
     click("settings", cx);
     assert!(cx.update(|_, cx| cx.has_global::<SettingsOpened>()));
+}
+
+#[gpui::test]
+fn in_standby_only_the_power_button_works(cx: &mut TestAppContext) {
+    let (model, sent, cx) = open(true, cx);
+    click("power", cx);
+    model.update(cx, |model, cx| {
+        model.state.power = Some(false);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for id in ["mute", "slider", "inputs/cd", "power"] {
+        click(id, cx);
+    }
+    assert_eq!(*sent.borrow(), [Command::Power(false), Command::Power(true)]);
+}
+
+#[gpui::test]
+fn speakers_without_power_control_have_no_power_button(cx: &mut TestAppContext) {
+    let (model, _, cx) = open(true, cx);
+    model.update(cx, |model, cx| {
+        model.state.power = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("power").is_none());
 }
