@@ -38,11 +38,11 @@ fn click(id: &'static str, cx: &mut VisualTestContext) {
 #[gpui::test]
 fn buttons_send_their_command(cx: &mut TestAppContext) {
     let (_, sent, cx) = open(true, cx);
-    for id in ["up", "down", "mute", "inputs/optical_in_2", "inputs/cd"] {
+    for id in ["mute", "inputs/optical_in_2", "inputs/cd"] {
         click(id, cx);
     }
     assert_eq!(*sent.borrow(), [
-        Command::Step(1), Command::Step(-1), Command::Mute(true),
+        Command::Mute(true),
         Command::Input("inputs/optical_in_2".into()), Command::Input("inputs/cd".into()),
     ]);
 }
@@ -50,7 +50,7 @@ fn buttons_send_their_command(cx: &mut TestAppContext) {
 #[gpui::test]
 fn everything_fits_in_the_window(cx: &mut TestAppContext) {
     let (_, _, cx) = open(true, cx);
-    for id in ["hide", "mute", "up", "slider", "inputs/cd", "inputs/optical_in_1", "inputs/analog_in_1"] {
+    for id in ["hide", "mute", "slider", "inputs/cd", "inputs/optical_in_1", "inputs/analog_in_1"] {
         let bounds = cx.debug_bounds(id).unwrap();
         assert!(bounds.right() <= px(WIDTH - 8.) && bounds.bottom() <= px(height(5) - 12.), "{id}: {bounds:?}");
     }
@@ -70,16 +70,22 @@ fn dragging_stays_within_the_limit_and_ends_on_release(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn sends_nothing_while_disconnected_and_no_louder_at_the_limit(cx: &mut TestAppContext) {
-    let (model, sent, cx) = open(false, cx);
-    for id in ["up", "down", "mute", "slider", "inputs/cd"] {
-        click(id, cx);
-    }
+fn muting_again_unmutes(cx: &mut TestAppContext) {
+    let (model, sent, cx) = open(true, cx);
     model.update(cx, |model, cx| {
-        (model.state.connected, model.state.volume) = (true, 40);
+        model.state.muted = true;
         cx.notify();
     });
     cx.run_until_parked();
-    click("up", cx);
+    click("mute", cx);
+    assert_eq!(*sent.borrow(), [Command::Mute(false)]);
+}
+
+#[gpui::test]
+fn sends_nothing_while_disconnected(cx: &mut TestAppContext) {
+    let (_, sent, cx) = open(false, cx);
+    for id in ["mute", "slider", "inputs/cd"] {
+        click(id, cx);
+    }
     assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
 }

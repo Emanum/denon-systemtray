@@ -11,7 +11,6 @@ use std::{cell::Cell, rc::Rc};
 pub const WIDTH: f32 = 320.;
 const PADDING: f32 = 10.;
 const GAP: f32 = 10.;
-const TILE: f32 = 52.;
 const INPUTS_PER_ROW: usize = 5;
 const INPUT_ROW: f32 = 58.;
 
@@ -29,7 +28,7 @@ pub fn bind_keys(cx: &mut App) {
 pub fn height(inputs: usize) -> f32 {
     let rows = inputs.div_ceil(INPUTS_PER_ROW).max(1) as f32;
     let inputs = 50. + rows * INPUT_ROW + (rows - 1.) * GAP;
-    2. * PADDING + 78. + GAP + TILE + GAP + inputs
+    2. * PADDING + 78. + GAP + inputs
 }
 
 /// What the window shows, and where its commands go.
@@ -290,71 +289,28 @@ impl Widget {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(icon!("low").size(px(18.)).text_color(theme.text))
+                    .child(self.mute(state, theme, cx))
                     .child(self.slider(state, shown, theme, cx))
                     .child(icon!("high").size(px(20.)).text_color(theme.text)),
             )
     }
 
+    /// The speaker icon in front of the slider.
     fn mute(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let (muted, hover, ring) = (state.muted && state.connected, theme.hover, theme.text);
-        div()
-            .id("mute")
-            .debug_selector(|| "mute".into())
-            .role(Role::Button)
+        let muted = state.muted && state.connected;
+        let background = if muted { theme.on } else { rgba(0x00000000) };
+        let icon = if muted { icon!("mute") } else { icon!("low") };
+        round("mute".into(), 28., background, state.connected, theme)
+            .border_color(rgba(0x00000000))
+            // Lines the icon up with the text above it.
+            .ml(px(-5.))
             .aria_label("Mute")
             .aria_toggled(if muted { Toggled::True } else { Toggled::False })
-            .flex_1()
-            .h(px(TILE))
-            .px(px(9.))
-            .flex()
-            .items_center()
-            .gap(px(9.))
-            .rounded_full()
-            .bg(theme.card)
-            .border_1()
-            .border_color(theme.line)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(state.connected, |tile| {
-                tile.tab_stop(true)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .focus_visible(move |style| style.border_2().border_color(ring))
-                    .on_click(cx.listener(|widget, _, _, cx| {
-                        let muted = widget.model.read(cx).state.muted;
-                        widget.send(Command::Mute(!muted), cx);
-                    }))
-            })
-            .child(
-                div()
-                    .size(px(34.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(if muted { theme.on } else { theme.track })
-                    .child(icon!("mute").size(px(19.)).text_color(if muted { theme.on_icon } else { theme.text })),
-            )
-            .child(
-                div()
-                    .line_height(px(16.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Mute"))
-                    .child(div().text_size(px(12.)).text_color(theme.soft).child(if muted { "On" } else { "Off" })),
-            )
-    }
-
-    fn step(&self, by: i8, enabled: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let (id, label, icon) = if by < 0 {
-            ("down", "Volume down", icon!("minus"))
-        } else {
-            ("up", "Volume up", icon!("plus"))
-        };
-        round(id.into(), TILE, theme.card, enabled, theme)
-            .aria_label(label)
-            .when(enabled, |button| {
-                button.on_click(cx.listener(move |widget, _, _, cx| widget.send(Command::Step(by), cx)))
-            })
-            .child(icon.size(px(22.)).text_color(if enabled { theme.text } else { theme.track }))
+            .on_click(cx.listener(|widget, _, _, cx| {
+                let muted = widget.model.read(cx).state.muted;
+                widget.send(Command::Mute(!muted), cx);
+            }))
+            .child(icon.size(px(18.)).text_color(if muted { theme.on_icon } else { theme.text }))
     }
 
     fn inputs(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -437,7 +393,6 @@ impl Render for Widget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window);
         let state = self.model.read(cx).state.clone();
-        let (on, volume, limit) = (state.connected, state.volume, state.limit);
         div()
             .id("widget")
             .track_focus(&self.focus)
@@ -457,14 +412,6 @@ impl Render for Widget {
             .text_color(theme.text)
             .text_size(px(13.))
             .child(self.sound(&state, &theme, cx))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(GAP))
-                    .child(self.mute(&state, &theme, cx))
-                    .child(self.step(-1, on && volume > 0, &theme, cx))
-                    .child(self.step(1, on && volume < limit, &theme, cx)),
-            )
             .child(self.inputs(&state, &theme, cx))
     }
 }
