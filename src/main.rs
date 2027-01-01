@@ -5,11 +5,12 @@ mod mac;
 
 use denon_widget::{
     heos::{Command, Speaker, State, Target, Update},
-    settings::{LIMITS, Settings},
+    settings::Settings,
+    settings_view::{self, SettingsView},
     view::{self, Model, WIDTH, Widget},
 };
 use gpui::{
-    ActivationPolicy, App, AppContext, Bounds, Entity, Global, QuitMode, Task, WindowBackgroundAppearance,
+    ActivationPolicy, App, AppContext, Bounds, Entity, Global, QuitMode, Task, TitlebarOptions, WindowBackgroundAppearance,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, Pixels, Size, point, px, size,
 };
 use std::{
@@ -19,7 +20,7 @@ use std::{
 };
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
 enum Event {
@@ -36,6 +37,8 @@ struct Desktop {
     opening: bool,
     /// When the panel last closed because the user clicked elsewhere.
     dismissed: Option<Instant>,
+    settings_window: Option<WindowHandle<SettingsView>>,
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "the icon is gone once dropped"))]
     tray: TrayIcon,
     saving: Option<Task<()>>,
 }
@@ -79,6 +82,7 @@ fn main() {
         let model = cx.new(|_| Model {
             state: State { limit: settings.limit, ..State::default() },
             send: Box::new(move |command| commands.send(command)),
+            open_settings: show_settings,
         });
         let tray = TrayIconBuilder::new();
         // macOS recolors a template icon to match the menu bar.
@@ -88,11 +92,11 @@ fn main() {
         let tray = tray.with_icon(icon());
         let tray = tray
             .with_tooltip("Denon Widget")
-            .with_menu(Box::new(menu(&settings)))
+            .with_menu(Box::new(menu()))
             .with_menu_on_left_click(false)
             .build()
             .expect("could not create the tray icon");
-        cx.set_global(Desktop { settings, speaker, model, window: None, opening: false, dismissed: None, tray, saving: None });
+        cx.set_global(Desktop { settings, speaker, model, window: None, opening: false, dismissed: None, settings_window: None, tray, saving: None });
         if cx.global::<Desktop>().settings.floating {
             show(cx);
         }
@@ -124,28 +128,12 @@ fn handle(event: Event, cx: &mut App) {
         Event::Toggle => toggle(cx),
         Event::Menu(id) => match id.as_str() {
             "toggle" => toggle(cx),
-            // The kind of window is fixed at creation, so open it again.
-            "floating" => {
-                change(cx, |settings| settings.floating = !settings.floating);
-                hide(cx);
-                show(cx);
-            }
-            "on_top" => {
-                change(cx, |settings| settings.on_top = !settings.on_top);
-                if hide(cx) {
-                    show(cx);
-                }
-            }
+            "settings" => show_settings(cx),
             "quit" => {
                 cx.global::<Desktop>().settings.save();
                 cx.quit();
             }
-            limit => {
-                if let Ok(limit) = limit.parse() {
-                    change(cx, |settings| settings.limit = limit);
-                    cx.global::<Desktop>().speaker.send(Command::Limit(limit));
-                }
-            }
+            _ => {}
         },
     }
 }
@@ -154,8 +142,46 @@ fn change(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
     let desktop = cx.global_mut::<Desktop>();
     edit(&mut desktop.settings);
     desktop.settings.save();
-    // Also resets the check marks that the system toggled by itself.
-    desktop.tray.set_menu(Some(Box::new(menu(&desktop.settings))));
+}
+
+fn show_settings(cx: &mut App) {
+    cx.activate(true); // without a Dock icon, the window would open behind others
+    let open = cx.global::<Desktop>().settings_window;
+    if open.is_some_and(|window| window.update(cx, |_, window, _| window.activate_window()).is_ok()) {
+        return;
+    }
+    let settings = cx.global::<Desktop>().settings.clone();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(settings_view::WIDTH), px(settings_view::HEIGHT)), cx)),
+        titlebar: Some(TitlebarOptions { title: Some("Settings".into()), ..Default::default() }),
+        is_resizable: false,
+        is_minimizable: false,
+        ..WindowOptions::default()
+    };
+    let window = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| SettingsView::new(settings, apply_settings, window, cx))
+    });
+    cx.spawn(async move |cx| match window.await {
+        Ok(window) => cx.update(|cx| cx.global_mut::<Desktop>().settings_window = Some(window)),
+        Err(error) => eprintln!("Could not open the settings: {error}"),
+    })
+    .detach();
+}
+
+fn apply_settings(new: &Settings, cx: &mut App) {
+    let old = cx.global::<Desktop>().settings.clone();
+    let (limit, floating, on_top) = (new.limit, new.floating, new.on_top);
+    change(cx, |settings| (settings.limit, settings.floating, settings.on_top) = (limit, floating, on_top));
+    if limit != old.limit {
+        cx.global::<Desktop>().speaker.send(Command::Limit(limit));
+    }
+    // The kind of window is fixed at creation, so open it again.
+    if floating != old.floating || on_top != old.on_top {
+        let was_open = hide(cx);
+        if floating && (was_open || !old.floating) {
+            show(cx);
+        }
+    }
 }
 
 fn toggle(cx: &mut App) {
@@ -192,6 +218,7 @@ fn show(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
+        focus: !floating, // the panel needs it to notice a click elsewhere
         kind: if settings.on_top || !floating { WindowKind::PopUp } else { WindowKind::Normal },
         is_resizable: false,
         is_minimizable: false,
@@ -284,19 +311,11 @@ fn remember(position: (f32, f32), cx: &mut App) {
     desktop.saving = Some(saving);
 }
 
-fn menu(settings: &Settings) -> Menu {
+fn menu() -> Menu {
     let menu = Menu::new();
-    let limits = Submenu::new("Maximum volume", true);
-    for limit in LIMITS {
-        let item = CheckMenuItem::with_id(limit.to_string(), limit.to_string(), true, limit == settings.limit, None);
-        limits.append(&item).unwrap();
-    }
     menu.append_items(&[
         &MenuItem::with_id("toggle", "Show or hide", true, None),
-        &PredefinedMenuItem::separator(),
-        &limits,
-        &CheckMenuItem::with_id("floating", "Floating window", true, settings.floating, None),
-        &CheckMenuItem::with_id("on_top", "Always on top", settings.floating, settings.on_top, None),
+        &MenuItem::with_id("settings", "Settings…", true, None),
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id("quit", "Quit", true, None),
     ])

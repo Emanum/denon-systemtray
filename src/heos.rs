@@ -11,8 +11,8 @@ use std::{
 };
 
 pub const PORT: u16 = 1255;
-/// Hard maximum: louder than this is never set, whatever the settings say.
-pub const MAX_VOLUME: u8 = 60;
+/// The top of the HEOS volume range.
+pub const MAX_VOLUME: u8 = 100;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(6);
 const HEARTBEAT: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(3);
@@ -259,7 +259,7 @@ impl Worker {
 
     /// The only place that changes the volume, so the limit cannot be bypassed.
     fn set_volume(&mut self, level: i16) -> Result<()> {
-        let level = level.clamp(0, self.state.limit.min(MAX_VOLUME).into()) as u8;
+        let level = level.clamp(0, self.state.limit.into()) as u8;
         self.request("player/set_volume", &format!("pid={}&level={level}", self.pid))?;
         self.change(|state| state.volume = level);
         Ok(())

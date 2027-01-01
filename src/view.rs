@@ -1,12 +1,12 @@
 //! What the widget looks like, styled after Control Center.
-use crate::heos::{Command, State};
-use gpui::{
-    AccessibleAction, App, Bounds, Context, Div, DispatchPhase, Entity, FocusHandle, FontWeight, KeyBinding,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, Role, SharedString,
-    Stateful, Svg, Toggled, Window, WindowAppearance, WindowControlArea, actions, canvas, div, prelude::*, px,
-    relative, rgb, rgba, svg,
+use crate::{
+    heos::{Command, State},
+    slider::{Drag, HasSlider, Look, slider},
 };
-use std::{cell::Cell, rc::Rc};
+use gpui::{
+    App, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, MouseButton, Rgba, Role, SharedString, Stateful,
+    Svg, Toggled, Window, WindowAppearance, WindowControlArea, actions, div, prelude::*, px, rgb, rgba, svg,
+};
 
 pub const WIDTH: f32 = 320.;
 const PADDING: f32 = 10.;
@@ -21,6 +21,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrevious, None),
         KeyBinding::new("escape", Close, None),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" }, Close, None),
     ]);
 }
 
@@ -35,27 +36,31 @@ pub fn height(inputs: usize) -> f32 {
 pub struct Model {
     pub state: State,
     pub send: Box<dyn Fn(Command)>,
+    pub open_settings: fn(&mut App),
 }
 
-struct Theme {
-    background: Rgba,
-    card: Rgba,
-    hover: Rgba,
-    line: Rgba,
-    track: Rgba,
-    fill: Rgba,
-    text: Rgba,
-    soft: Rgba,
+pub(crate) struct Theme {
+    pub background: Rgba,
+    /// For windows without blur.
+    pub solid: Rgba,
+    pub card: Rgba,
+    pub hover: Rgba,
+    pub line: Rgba,
+    pub track: Rgba,
+    pub fill: Rgba,
+    pub text: Rgba,
+    pub soft: Rgba,
     /// A switched-on tile and its icon.
-    on: Rgba,
-    on_icon: Rgba,
+    pub on: Rgba,
+    pub on_icon: Rgba,
 }
 
 impl Theme {
-    fn of(window: &Window) -> Self {
+    pub fn of(window: &Window) -> Self {
         if matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark) {
             Self {
                 background: rgba(0x16161699),
+                solid: rgb(0x1e1e20),
                 card: rgba(0xffffff1a),
                 hover: rgba(0xffffff2b),
                 line: rgba(0xffffff1f),
@@ -69,6 +74,7 @@ impl Theme {
         } else {
             Self {
                 background: rgba(0xf0f0f2a6),
+                solid: rgb(0xe4e4e7),
                 card: rgba(0xffffffa6),
                 hover: rgba(0xffffffe6),
                 line: rgba(0x0000001a),
@@ -104,9 +110,7 @@ pub struct Widget {
     /// A free window can be moved and has a close button.
     floating: bool,
     focus: FocusHandle,
-    /// The value under the mouse while dragging.
-    dragging: Option<u8>,
-    track: Rc<Cell<Bounds<Pixels>>>,
+    drag: Drag,
 }
 
 impl Widget {
@@ -115,7 +119,7 @@ impl Widget {
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { model, floating, focus, dragging: None, track: Rc::default() }
+        Self { model, floating, focus, drag: Drag::default() }
     }
 
     fn send(&self, command: Command, cx: &App) {
@@ -125,123 +129,8 @@ impl Widget {
         }
     }
 
-    fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let track = self.track.get();
-        let limit = f32::from(self.model.read(cx).state.limit);
-        let share = (x - track.left()) / track.size.width;
-        let level = (share.clamp(0., 1.) * limit).round() as u8;
-        if self.dragging != Some(level) {
-            self.dragging = Some(level);
-            self.send(Command::Volume(level), cx);
-            cx.notify();
-        }
-    }
-
-    fn slider(&self, state: &State, shown: u8, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let share = (f32::from(shown) / f32::from(state.limit.max(1))).min(1.);
-        let step = |by: i8| {
-            let widget = cx.entity().downgrade();
-            move |_: Option<&_>, _: &mut Window, cx: &mut App| {
-                let _ = widget.update(cx, |widget, cx| widget.send(Command::Step(by), cx));
-            }
-        };
-        let (up, down) = (step(1), step(-1));
-        let track = self.track.clone();
-        let widget = cx.entity().downgrade();
-        let dragging = self.dragging.is_some();
-        let listeners = canvas(
-            move |bounds, _, _| track.set(bounds),
-            move |_, _, window, _| {
-                if !dragging {
-                    return;
-                }
-                // Window-wide, so the drag goes on when the mouse leaves the slider.
-                window.on_mouse_event({
-                    let widget = widget.clone();
-                    move |event: &MouseMoveEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture {
-                            let _ = widget.update(cx, |widget, cx| widget.drag_to(event.position.x, cx));
-                        }
-                    }
-                });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture {
-                        let _ = widget.update(cx, |widget, cx| {
-                            widget.dragging = None;
-                            cx.notify();
-                        });
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_full();
-
-        div()
-            .id("slider")
-            .group("slider")
-            .debug_selector(|| "slider".into())
-            .role(Role::Slider)
-            .aria_label("Volume")
-            .aria_numeric_value(shown.into())
-            .aria_min_numeric_value(0.)
-            .aria_max_numeric_value(state.limit.into())
-            .on_a11y_action(AccessibleAction::Increment, up)
-            .on_a11y_action(AccessibleAction::Decrement, down)
-            .relative()
-            .flex_1()
-            .h(px(22.))
-            .flex()
-            .items_center()
-            // Controls never move the window.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(state.connected, |slider| {
-                let ring = theme.soft;
-                slider
-                    .tab_stop(true)
-                    .rounded_full()
-                    .focus_visible(move |style| style.border_1().border_color(ring))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|widget, event: &MouseDownEvent, _, cx| widget.drag_to(event.position.x, cx)),
-                    )
-                    .on_key_down(cx.listener(|widget, event: &KeyDownEvent, _, cx| {
-                        match event.keystroke.key.as_str() {
-                            "up" | "right" => widget.send(Command::Step(1), cx),
-                            "down" | "left" => widget.send(Command::Step(-1), cx),
-                            _ => {}
-                        }
-                    }))
-            })
-            .child(listeners)
-            .child(div().absolute().w_full().h(px(6.)).rounded_full().bg(theme.track))
-            .child(
-                div()
-                    .absolute()
-                    .h(px(6.))
-                    .w(relative(share))
-                    .rounded_full()
-                    .bg(if state.muted { theme.soft } else { theme.fill }),
-            )
-            // Like in Control Center, the knob only shows when it is needed.
-            .child(
-                div()
-                    .absolute()
-                    .left(relative(share))
-                    .ml(px(-11.))
-                    .w(px(22.))
-                    .h(px(16.))
-                    .rounded_full()
-                    .bg(rgb(0xffffff))
-                    .border_1()
-                    .border_color(rgba(0x00000026))
-                    .when(!dragging, |knob| knob.opacity(0.))
-                    .when(state.connected, |knob| knob.group_hover("slider", |style| style.opacity(1.))),
-            )
-    }
-
     fn sound(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self.dragging.unwrap_or(state.volume);
+        let shown = self.drag.value.unwrap_or(state.volume);
         let name = if state.name.is_empty() { "Denon".to_owned() } else { state.name.clone() };
         let header = div()
             .flex()
@@ -290,7 +179,12 @@ impl Widget {
                     .items_center()
                     .gap_2()
                     .child(self.mute(state, theme, cx))
-                    .child(self.slider(state, shown, theme, cx))
+                    .child(slider(
+                        &self.drag,
+                        Look { label: "Volume", shown, range: 0..=state.limit, enabled: state.connected, pale: state.muted },
+                        theme,
+                        cx,
+                    ))
                     .child(icon!("high").size(px(20.)).text_color(theme.text)),
             )
     }
@@ -346,12 +240,42 @@ impl Widget {
         card(theme)
             .flex_1()
             .gap(px(GAP))
-            .child(div().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Input"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Input")
+                    .child(
+                        round("settings".into(), 26., rgba(0x00000000), true, theme)
+                            .border_color(rgba(0x00000000))
+                            .mr(px(-4.))
+                            .aria_label("Settings")
+                            .on_click(cx.listener(|widget, _, _, cx| (widget.model.read(cx).open_settings)(cx)))
+                            .child(icon!("gear").size(px(17.)).text_color(theme.soft)),
+                    ),
+            )
             .children(rows)
     }
 }
 
-fn card(theme: &Theme) -> Div {
+impl HasSlider for Widget {
+    fn drag(&mut self) -> &mut Drag {
+        &mut self.drag
+    }
+
+    fn set(&mut self, level: u8, cx: &mut Context<Self>) {
+        self.send(Command::Volume(level), cx);
+    }
+
+    fn step(&mut self, by: i8, cx: &mut Context<Self>) {
+        self.send(Command::Step(by), cx);
+    }
+}
+
+pub(crate) fn card(theme: &Theme) -> Div {
     div()
         .flex()
         .flex_col()

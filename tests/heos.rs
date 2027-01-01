@@ -81,13 +81,15 @@ fn never_sets_a_volume_above_the_limit() {
 }
 
 #[test]
-fn no_setting_gets_past_the_hard_maximum() {
-    let setup = Setup::new(255);
-    setup.speaker.send(Command::Limit(100));
-    setup.speaker.send(Command::Volume(100));
-    let state = setup.until(|state| state.volume == 60);
-    assert_eq!(state.limit, 60);
-    assert!(setup.volumes().iter().all(|level| *level <= 60));
+fn the_limit_can_be_raised_up_to_100() {
+    let setup = Setup::new(60);
+    setup.speaker.send(Command::Volume(90));
+    setup.until(|state| state.volume == 60);
+    setup.speaker.send(Command::Limit(255));
+    setup.speaker.send(Command::Volume(255));
+    let state = setup.until(|state| state.volume == 100);
+    assert_eq!(state.limit, 100);
+    assert_eq!(setup.volumes(), [60, 100]);
 }
 
 #[test]
@@ -117,5 +119,7 @@ fn settings_survive_a_round_trip_and_garbage() {
     let settings = Settings { limit: 30, floating: true, on_top: false, speaker: "10.0.0.2:1255".parse().ok(), position: Some((5.0, 6.0)) };
     assert_eq!(Settings::parse(&settings.to_json()), settings);
     assert_eq!(Settings::parse("nonsense"), Settings::default());
-    assert_eq!(Settings::parse(r#"{"limit": 100}"#).limit, 60);
+    assert_eq!(Settings::parse(r#"{"limit": 100}"#).limit, 100);
+    assert_eq!(Settings::parse(r#"{"limit": 300}"#).limit, 60);
+    assert_eq!(Settings::parse(r#"{"limit": 35}"#).limit, 35);
 }

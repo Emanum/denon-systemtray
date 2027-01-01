@@ -1,9 +1,12 @@
 use denon_widget::{
     heos::{Command, Input, State},
-    view::{Model, WIDTH, Widget, height},
+    view::{Model, WIDTH, Widget, bind_keys, height},
 };
-use gpui::{AppContext, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{AppContext, Entity, Global, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 use std::{cell::RefCell, rc::Rc};
+
+struct SettingsOpened;
+impl Global for SettingsOpened {}
 
 type Sent = Rc<RefCell<Vec<Command>>>;
 
@@ -22,7 +25,9 @@ fn open(connected: bool, cx: &mut TestAppContext) -> (Entity<Model>, Sent, &mut 
             limit: 40,
         },
         send: Box::new(move |command| log.borrow_mut().push(command)),
+        open_settings: |cx| cx.set_global(SettingsOpened),
     });
+    cx.update(bind_keys);
     let shared = model.clone();
     let (_, cx) = cx.add_window_view(|window, cx| Widget::new(shared, true, window, cx));
     cx.simulate_resize(size(px(WIDTH), px(height(5))));
@@ -50,7 +55,7 @@ fn buttons_send_their_command(cx: &mut TestAppContext) {
 #[gpui::test]
 fn everything_fits_in_the_window(cx: &mut TestAppContext) {
     let (_, _, cx) = open(true, cx);
-    for id in ["hide", "mute", "slider", "inputs/cd", "inputs/optical_in_1", "inputs/analog_in_1"] {
+    for id in ["hide", "mute", "slider", "settings", "inputs/cd", "inputs/optical_in_1", "inputs/analog_in_1"] {
         let bounds = cx.debug_bounds(id).unwrap();
         assert!(bounds.right() <= px(WIDTH - 8.) && bounds.bottom() <= px(height(5) - 12.), "{id}: {bounds:?}");
     }
@@ -88,4 +93,11 @@ fn sends_nothing_while_disconnected(cx: &mut TestAppContext) {
         click(id, cx);
     }
     assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+}
+
+#[gpui::test]
+fn the_gear_opens_the_settings_even_without_a_speaker(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(false, cx);
+    click("settings", cx);
+    assert!(cx.update(|_, cx| cx.has_global::<SettingsOpened>()));
 }

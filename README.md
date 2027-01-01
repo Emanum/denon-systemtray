@@ -19,9 +19,10 @@ GitHub builds both apps on every push: open the latest run under
 
 - The speaker is found automatically; its address is remembered.
 - Click the menu bar / tray icon to open the panel; click anywhere else or press Escape to close it.
-- Right-click the icon for the maximum volume, a floating window instead of the panel, and quit.
-- The widget never *sets* a volume above the maximum. It can be lowered in the menu; 60 is the hard
-  maximum (`MAX_VOLUME` in `src/heos.rs`). The HEOS app and remote are not restricted.
+- The settings (in the panel, or right-click the icon) hold the maximum volume and the option to use a
+  floating window instead of the panel.
+- The widget never *sets* a volume above the maximum. It is 60 at first and can be set
+  from 10 to 100. The HEOS app and remote are not restricted.
 
 ## Test without a speaker
 
@@ -36,4 +37,5 @@ With `DENON_ADDR` set, the widget never searches the network.
 - `src/heos.rs`: HEOS protocol client, enforces the maximum volume
 - `src/discovery.rs`: finds the speaker via SSDP
 - `src/view.rs`: what the widget looks like
+- `src/settings_view.rs`: the settings window
 - `src/main.rs`: tray icon, menu, and placing the window

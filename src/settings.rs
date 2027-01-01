@@ -1,8 +1,9 @@
 use crate::heos::MAX_VOLUME;
 use serde_json::{Value, json};
-use std::{env, fs, net::SocketAddr, path::PathBuf};
+use std::{env, fs, net::SocketAddr, ops::RangeInclusive, path::PathBuf};
 
-pub const LIMITS: [u8; 5] = [20, 30, 40, 50, MAX_VOLUME];
+/// The maximum volume can be set within this range.
+pub const LIMITS: RangeInclusive<u8> = 10..=MAX_VOLUME;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -17,7 +18,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { limit: MAX_VOLUME, floating: false, on_top: true, speaker: None, position: None }
+        Self { limit: 60, floating: false, on_top: true, speaker: None, position: None }
     }
 }
 
@@ -32,7 +33,8 @@ impl Settings {
         Self {
             limit: value["limit"]
                 .as_u64()
-                .and_then(|limit| LIMITS.into_iter().find(|allowed| u64::from(*allowed) == limit))
+                .and_then(|limit| u8::try_from(limit).ok())
+                .filter(|limit| LIMITS.contains(limit))
                 .unwrap_or(default.limit),
             floating: value["floating"].as_bool().unwrap_or(default.floating),
             on_top: value["on_top"].as_bool().unwrap_or(default.on_top),
