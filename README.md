@@ -41,7 +41,9 @@ A medium Home Screen widget with power, mute, volume, and inputs (iOS 17 or late
 - Tap the volume bar where the level should be; iOS widgets cannot have a draggable slider.
 - Hold the widget and tap Edit Widget to set the maximum volume (60 at first) or a fixed speaker IP.
 - iOS decides when widgets refresh, so changes made elsewhere can show up late. Every tap reads the current state.
-- With a free Apple ID the app stops working after 7 days; press Run in Xcode again.
+- With a free Apple ID the app stops working after 7 days; press Run in Xcode again, or let
+  [SideStore](https://sidestore.io) renew it: `./ios/package-ipa.sh` creates `build/Denon.ipa`, which you add in
+  SideStore under My Apps with "+". Keep the app extension if it asks, because that is the widget.
 - In the iOS Simulator it only talks to `cargo run --example fake_speaker`.
 
 ## Test without a speaker
