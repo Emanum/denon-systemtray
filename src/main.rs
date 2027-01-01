@@ -213,7 +213,7 @@ fn show(cx: &mut App) {
     }
     let (model, settings) = (desktop.model.clone(), desktop.settings.clone());
     let floating = settings.floating;
-    let size = size(px(WIDTH), px(view::height(model.read(cx).state.inputs.len())));
+    let size = size(px(WIDTH), px(view::height(&model.read(cx).state)));
     let bounds = if floating { window_bounds(&settings, size, cx) } else { panel_bounds(size, cx) };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -288,7 +288,9 @@ fn panel_bounds(size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
         return Bounds::new(point(left, icon.bottom() + px(6.)), size);
     }
     let screen = screen(cx);
-    let top = if cfg!(windows) { screen.bottom() - size.height - MARGIN } else { screen.top() + MARGIN };
+    // On Windows it sits at the bottom, so leave room for the row that CD adds.
+    let tallest = px(view::max_height(&cx.global::<Desktop>().model.read(cx).state));
+    let top = if cfg!(windows) { screen.bottom() - tallest - MARGIN } else { screen.top() + MARGIN };
     Bounds::new(point(screen.right() - size.width - MARGIN, top), size)
 }
 

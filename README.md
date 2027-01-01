@@ -20,6 +20,7 @@ GitHub builds both apps on every push: open the latest run under
 
 - The speaker is found automatically; its address is remembered.
 - Click the menu bar / tray icon to open the panel; click anywhere else or press Escape to close it.
+- When the input is CD, a row with previous track, play/pause and next track appears below the inputs.
 - The settings (in the panel, or right-click the icon) hold the maximum volume and the option to use a
   floating window instead of the panel.
 - The widget never *sets* a volume above the maximum. It is 60 at first and can be set

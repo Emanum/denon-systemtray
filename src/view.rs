@@ -5,7 +5,7 @@ use crate::{
 };
 use gpui::{
     App, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, MouseButton, Rgba, Role, SharedString, Stateful,
-    Svg, Toggled, Window, WindowAppearance, WindowControlArea, actions, div, prelude::*, px, rgb, rgba, svg,
+    Svg, Toggled, Window, WindowAppearance, WindowControlArea, actions, div, prelude::*, px, rgb, rgba, size, svg,
 };
 
 pub const WIDTH: f32 = 320.;
@@ -13,6 +13,7 @@ const PADDING: f32 = 10.;
 const GAP: f32 = 10.;
 const INPUTS_PER_ROW: usize = 5;
 const INPUT_ROW: f32 = 58.;
+const CD_ROW: f32 = 48.;
 /// Opacity of what cannot be used in standby.
 const OFF: f32 = 0.4;
 
@@ -27,8 +28,17 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// The window height needed for this many inputs.
-pub fn height(inputs: usize) -> f32 {
+/// The window height needed for this state.
+pub fn height(state: &State) -> f32 {
+    base_height(state.inputs.len()) + if state.on_cd() { GAP + CD_ROW } else { 0. }
+}
+
+/// The most it can become without being opened again.
+pub fn max_height(state: &State) -> f32 {
+    base_height(state.inputs.len()) + GAP + CD_ROW
+}
+
+fn base_height(inputs: usize) -> f32 {
     let rows = inputs.div_ceil(INPUTS_PER_ROW).max(1) as f32;
     let inputs = 50. + rows * INPUT_ROW + (rows - 1.) * GAP;
     2. * PADDING + 78. + GAP + inputs
@@ -117,7 +127,16 @@ pub struct Widget {
 
 impl Widget {
     pub fn new(model: Entity<Model>, floating: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        let mut shown = height(&model.read(cx).state);
+        cx.observe_in(&model, window, move |_, model, window, cx| {
+            let wanted = height(&model.read(cx).state);
+            if wanted != shown {
+                shown = wanted;
+                window.resize(size(px(WIDTH), px(wanted)));
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -179,6 +198,7 @@ impl Widget {
             });
         card(theme)
             .h(px(78.))
+            .flex_none()
             .justify_between()
             .child(header)
             .child(
@@ -277,6 +297,29 @@ impl Widget {
             )
             .children(rows)
     }
+
+    /// Previous, play or pause, next.
+    fn cd(&self, playing: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = |id: &'static str, label: &'static str, icon: Svg, command: Command, cx: &mut Context<Self>| {
+            round(id.into(), 34., rgba(0x00000000), true, theme)
+                .border_color(rgba(0x00000000))
+                .aria_label(label)
+                .on_click(cx.listener(move |widget, _, _, cx| widget.send(command.clone(), cx)))
+                .child(icon.size(px(22.)).text_color(theme.text))
+        };
+        let (label, icon) = if playing { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
+        card(theme)
+            .h(px(CD_ROW))
+            .flex_none()
+            .py_0()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(26.))
+            .child(button("previous", "Previous track", icon!("previous"), Command::Skip { next: false }, cx))
+            .child(button("play", label, icon, Command::Play(!playing), cx))
+            .child(button("next", "Next track", icon!("next"), Command::Skip { next: true }, cx))
+    }
 }
 
 impl HasSlider for Widget {
@@ -355,5 +398,6 @@ impl Render for Widget {
             .text_size(px(13.))
             .child(self.sound(&state, &theme, cx))
             .child(self.inputs(&state, &theme, cx))
+            .when(state.on_cd(), |root| root.child(self.cd(state.playing, &theme, cx)))
     }
 }

@@ -164,6 +164,55 @@ fn follows_power_changes_made_elsewhere_without_touching_the_volume() {
     assert!(setup.volumes().is_empty());
 }
 
+fn plays_a_cd(refuses: bool) -> Vec<String> {
+    let setup = Setup::new(40);
+    setup.fake.lock().unwrap().refuses_cd = refuses;
+    // Another input is not touched.
+    setup.speaker.send(Command::Play(true));
+    setup.speaker.send(Command::Skip { next: true });
+    setup.speaker.send(Command::Input("inputs/cd".into()));
+    setup.until(|state| state.on_cd() && !state.playing);
+    setup.speaker.send(Command::Play(true));
+    setup.until(|state| state.playing);
+    for next in [true, true, false] {
+        setup.speaker.send(Command::Skip { next });
+    }
+    setup.speaker.send(Command::Play(false));
+    setup.until(|state| !state.playing);
+    let fake = setup.fake.lock().unwrap();
+    assert_eq!(fake.track, 1);
+    assert!(setup_volumes(&fake).is_empty());
+    fake.log.iter().filter(|line| line.contains("play_state?pid=-5&") || line.contains("play_next") || line.contains("play_prev") || line.starts_with("BD")).cloned().collect()
+}
+
+fn setup_volumes(fake: &Fake) -> Vec<&String> {
+    fake.log.iter().filter(|line| line.contains("set_volume")).collect()
+}
+
+#[test]
+fn controls_the_cd() {
+    let sent = plays_a_cd(false);
+    let heos = ["set_play_state?pid=-5&state=play", "play_next?pid=-5", "play_next?pid=-5", "play_previous?pid=-5", "set_play_state?pid=-5&state=pause"];
+    assert_eq!(sent, heos.map(|command| format!("heos://player/{command}")));
+}
+
+#[test]
+fn controls_the_cd_when_heos_refuses() {
+    let sent = plays_a_cd(true);
+    let denon: Vec<_> = sent.iter().filter(|line| line.starts_with("BD")).collect();
+    assert_eq!(denon, ["BDPLAY", "BDSKIP +", "BDSKIP +", "BDSKIP -", "BDPAUSE"]);
+}
+
+#[test]
+fn follows_play_and_pause_made_elsewhere() {
+    let setup = Setup::new(40);
+    let mut remote = TcpStream::connect(setup.address).unwrap();
+    remote.write_all(b"heos://browse/play_input?pid=-5&input=inputs/cd\r\nheos://player/set_play_state?pid=-5&state=play\r\n").unwrap();
+    setup.until(|state| state.on_cd() && state.playing);
+    remote.write_all(b"heos://player/set_play_state?pid=-5&state=pause\r\n").unwrap();
+    setup.until(|state| !state.playing);
+}
+
 /// What the iPhone widget does: one short connection per tap.
 #[test]
 fn the_ios_bridge_controls_the_speaker() {

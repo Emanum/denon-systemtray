@@ -23,6 +23,7 @@ fn open(connected: bool, cx: &mut TestAppContext) -> (Entity<Model>, Sent, &mut 
             muted: false,
             inputs: inputs.map(|id| Input { id: format!("inputs/{id}"), name: id.into() }).into(),
             current_input: None,
+            playing: false,
             limit: 40,
         },
         send: Box::new(move |command| log.borrow_mut().push(command)),
@@ -30,8 +31,9 @@ fn open(connected: bool, cx: &mut TestAppContext) -> (Entity<Model>, Sent, &mut 
     });
     cx.update(bind_keys);
     let shared = model.clone();
+    let shown = model.read_with(cx, |model, _| model.state.clone());
     let (_, cx) = cx.add_window_view(|window, cx| Widget::new(shared, true, window, cx));
-    cx.simulate_resize(size(px(WIDTH), px(height(5))));
+    cx.simulate_resize(size(px(WIDTH), px(height(&shown))));
     cx.run_until_parked();
     (model, sent, cx)
 }
@@ -55,10 +57,10 @@ fn buttons_send_their_command(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn everything_fits_in_the_window(cx: &mut TestAppContext) {
-    let (_, _, cx) = open(true, cx);
+    let (model, _, cx) = open(true, cx);
     for id in ["power", "hide", "mute", "slider", "settings", "inputs/cd", "inputs/optical_in_1", "inputs/analog_in_1"] {
         let bounds = cx.debug_bounds(id).unwrap();
-        assert!(bounds.right() <= px(WIDTH - 8.) && bounds.bottom() <= px(height(5) - 12.), "{id}: {bounds:?}");
+        assert!(bounds.right() <= px(WIDTH - 8.) && bounds.bottom() <= px(height(&model.read_with(cx, |model, _| model.state.clone())) - 12.), "{id}: {bounds:?}");
     }
 }
 
@@ -128,4 +130,40 @@ fn speakers_without_power_control_have_no_power_button(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("power").is_none());
+}
+
+#[gpui::test]
+fn the_cd_row_shows_only_for_cd(cx: &mut TestAppContext) {
+    let (model, sent, cx) = open(true, cx);
+    let set = |input: &str, playing: bool, cx: &mut VisualTestContext| {
+        model.update(cx, |model, cx| {
+            (model.state.current_input, model.state.playing) = (Some(input.into()), playing);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // The simulated window only reports a resize when told to.
+        let size = cx.update(|window, _| window.bounds().size);
+        cx.simulate_resize(size);
+        cx.run_until_parked();
+    };
+    let tall = |cx: &mut VisualTestContext| cx.update(|window, _| window.bounds().size.height);
+    set("inputs/tuner", true, cx);
+    let (small, input) = (tall(cx), cx.debug_bounds("inputs/cd").unwrap());
+    assert!(cx.debug_bounds("play").is_none());
+
+    set("inputs/cd", false, cx);
+    assert!(tall(cx) > small);
+    assert_eq!(cx.debug_bounds("inputs/cd").unwrap(), input, "the inputs must not move");
+    for id in ["previous", "play", "next"] {
+        let bounds = cx.debug_bounds(id).unwrap();
+        assert!(bounds.top() > input.bottom() && bounds.bottom() <= tall(cx) - px(12.), "{id}: {bounds:?}");
+        click(id, cx);
+    }
+    set("inputs/cd", true, cx);
+    click("play", cx);
+    assert_eq!(*sent.borrow(), [Command::Skip { next: false }, Command::Play(true), Command::Skip { next: true }, Command::Play(false)]);
+
+    set("inputs/optical_in_1", true, cx);
+    assert!(cx.debug_bounds("play").is_none());
+    assert_eq!(tall(cx), small);
 }

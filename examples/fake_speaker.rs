@@ -17,6 +17,10 @@ pub struct Fake {
     volume: String,
     mute: String,
     input: String,
+    playing: bool,
+    pub track: i32,
+    /// Refuses to control the CD through HEOS, as a real one might.
+    pub refuses_cd: bool,
     /// None in standby. Until this time it is still starting.
     awake: Option<Instant>,
 }
@@ -65,6 +69,25 @@ impl Fake {
         self.clients.retain_mut(|client| write!(client, "{event}\r\n").is_ok());
     }
 
+    fn play(&mut self, playing: bool) {
+        self.playing = playing;
+        let message = format!("pid=-5&state={}", if playing { "play" } else { "pause" });
+        let event = json!({"heos": {"command": "event/player_state_changed", "message": message}});
+        self.clients.retain_mut(|client| write!(client, "{event}\r\n").is_ok());
+    }
+
+    /// Denon's own commands for the CD.
+    fn cd(&mut self, line: &str, writer: &mut TcpStream) {
+        let _ = write!(writer, "{line}\r");
+        match line {
+            "BDPLAY" => self.play(true),
+            "BDPAUSE" => self.play(false),
+            "BDSKIP +" => self.track += 1,
+            "BDSKIP -" => self.track -= 1,
+            _ => {}
+        }
+    }
+
     fn power(&mut self, line: &str, writer: &mut TcpStream) {
         let was_on = self.awake.is_some();
         match line {
@@ -86,12 +109,19 @@ impl Fake {
         if line.starts_with("PW") {
             return self.power(line, writer);
         }
+        if line.starts_with("BD") {
+            return self.cd(line, writer);
+        }
         let (command, query) = line.trim_start_matches("heos://").split_once('?').unwrap_or((line.trim_start_matches("heos://"), ""));
         let value = query.rsplit('=').next().unwrap_or_default().to_owned();
         let mut reply = |message: &str, payload: Value| {
             let _ = write!(writer, "{}\r\n", json!({"heos": {"command": command, "result": "success", "message": message}, "payload": payload}));
         };
         match command {
+            "player/set_play_state" | "player/play_next" | "player/play_previous" if self.refuses_cd => {
+                let _ = write!(writer, "{}\r\n", json!({"heos": {"command": command, "result": "fail", "message": "eid=9&text=Not supported"}}));
+            }
+            "player/get_play_state" => reply(&format!("pid=-5&state={}", if self.playing { "play" } else { "pause" }), Value::Null),
             "player/get_players" => reply("", json!([{"name": "Fake Room", "pid": -5, "ip": "127.0.0.1"}])),
             "player/get_volume" => reply(&format!("pid=-5&level={}", self.sound().0), Value::Null),
             "player/get_mute" => reply(&format!("pid=-5&state={}", self.sound().1), Value::Null),
@@ -107,6 +137,9 @@ impl Fake {
             _ => {
                 reply(query, Value::Null);
                 let event = match command {
+                    "player/set_play_state" => return self.play(value == "play"),
+                    "player/play_next" => return self.track += 1,
+                    "player/play_previous" => return self.track -= 1,
                     "player/set_volume" => { self.volume = value; "player_volume_changed" }
                     "player/set_mute" => { self.mute = value; "player_volume_changed" }
                     "browse/play_input" => { self.input = value; "player_now_playing_changed" }

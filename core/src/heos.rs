@@ -15,6 +15,7 @@ pub const PORT: u16 = 1255;
 const POWER_PORT: u16 = 23;
 /// The top of the HEOS volume range.
 pub const MAX_VOLUME: u8 = 100;
+const CD: &str = "inputs/cd";
 const REPLY_TIMEOUT: Duration = Duration::from_secs(6);
 const HEARTBEAT: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(3);
@@ -41,6 +42,8 @@ pub struct State {
     pub inputs: Vec<Input>,
     /// None while streaming.
     pub current_input: Option<String>,
+    /// Only kept up to date while the CD plays.
+    pub playing: bool,
     /// The widget never sets a volume above this.
     pub limit: u8,
 }
@@ -48,6 +51,11 @@ pub struct State {
 impl State {
     pub fn standby(&self) -> bool {
         self.power == Some(false)
+    }
+
+    /// The CD can be controlled.
+    pub fn on_cd(&self) -> bool {
+        self.ready() && self.current_input.as_deref() == Some(CD)
     }
 
     /// Volume, mute and input can be changed.
@@ -65,6 +73,10 @@ pub enum Command {
     Step(i8),
     Mute(bool),
     Input(String),
+    /// Play or pause the CD.
+    Play(bool),
+    /// The next or the previous track of the CD.
+    Skip { next: bool },
     Limit(u8),
 }
 
@@ -333,8 +345,45 @@ impl Worker {
                 self.change(|state| state.current_input = Some(id));
                 Ok(())
             }
+            Command::Play(_) | Command::Skip { .. } if self.state.current_input.as_deref() != Some(CD) => {
+                Err(Failure::Rejected(format!("{command:?}: the input is not CD")))
+            }
+            Command::Play(play) => {
+                let (value, denon) = if play { ("play", "BDPLAY") } else { ("pause", "BDPAUSE") };
+                self.control_cd("player/set_play_state", &format!("pid={pid}&state={value}"), denon)?;
+                self.change(|state| state.playing = play);
+                Ok(())
+            }
+            Command::Skip { next: true } => self.control_cd("player/play_next", &format!("pid={pid}"), "BDSKIP +"),
+            Command::Skip { next: false } => self.control_cd("player/play_previous", &format!("pid={pid}"), "BDSKIP -"),
             Command::Limit(_) => Ok(()),
         }
+    }
+
+    /// HEOS is made for streaming and may refuse to control a CD. Denon's own protocol has commands for that.
+    fn control_cd(&mut self, command: &str, query: &str, denon: &str) -> Result<()> {
+        let why = match self.request(command, query) {
+            Ok(_) => return Ok(()),
+            Err(Failure::Rejected(why)) => why,
+            Err(gone) => return Err(gone),
+        };
+        match self.ask_denon(denon) {
+            Some(answer) => {
+                eprintln!("{why}; {denon}: {answer}");
+                Ok(())
+            }
+            None => Err(Failure::Rejected(format!("{why}; {denon}: no answer"))),
+        }
+    }
+
+    /// Sends one command of Denon's own protocol and returns the line that answers it.
+    fn ask_denon(&self, command: &str) -> Option<String> {
+        let mut stream = TcpStream::connect_timeout(&self.power_address?, Duration::from_secs(1)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+        stream.write_all(format!("{command}\r").as_bytes()).ok()?;
+        let name = command.split(' ').next()?;
+        let lines = BufReader::new(stream).split(b'\r').map_while(std::result::Result::ok).take(20);
+        lines.map(|line| String::from_utf8_lossy(&line).trim().to_owned()).find(|line| line.starts_with(name))
     }
 
     fn set_power(&mut self, on: bool) -> Result<()> {
@@ -457,6 +506,10 @@ impl Worker {
         let reply = self.request("player/get_now_playing_media", &format!("pid={}", self.pid))?;
         let id = reply["payload"]["mid"].as_str().filter(|id| id.starts_with("inputs/"));
         self.change(|state| state.current_input = id.map(str::to_owned));
+        if id == Some(CD) {
+            let reply = self.request("player/get_play_state", &format!("pid={}", self.pid))?;
+            self.change(|state| state.playing = field(&reply, "state") == Some("play"));
+        }
         Ok(())
     }
 
@@ -514,6 +567,7 @@ impl Worker {
                     state.muted = field(&reply, "mute") == Some("on");
                 }),
                 "event/player_now_playing_changed" => self.input_stale = true,
+                "event/player_state_changed" => self.change(|state| state.playing = field(&reply, "state") == Some("play")),
                 _ => {}
             }
         }
