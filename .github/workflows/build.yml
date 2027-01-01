@@ -1,0 +1,42 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Denon-Widget-Windows
+            file: target/release/denon-widget.exe
+          - os: macos-latest
+            name: Denon-Widget-macOS
+            file: build/Denon-Widget-macOS.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      # The tests use a simulated speaker.
+      - run: cargo test --locked
+      - name: Build for Windows
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked
+      - name: Build for macOS
+        if: runner.os == 'macOS'
+        run: |
+          ./package-mac.sh
+          # Keeps the executable bit and signature, which a plain upload would lose.
+          ditto -c -k --keepParent "build/Denon Widget.app" build/Denon-Widget-macOS.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error

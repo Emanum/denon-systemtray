@@ -1,0 +1,69 @@
+use serde_json::{Value, json};
+use std::{env, fs, net::SocketAddr, path::PathBuf};
+
+pub const LIMITS: [u8; 7] = [20, 30, 40, 50, 60, 80, 100];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub limit: u8,
+    pub on_top: bool,
+    pub speaker: Option<SocketAddr>,
+    pub position: Option<(f32, f32)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { limit: 40, on_top: true, speaker: None, position: None }
+    }
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        path().and_then(|path| fs::read_to_string(path).ok()).map_or_else(Self::default, |text| Self::parse(&text))
+    }
+
+    pub fn parse(text: &str) -> Self {
+        let value: Value = serde_json::from_str(text).unwrap_or_default();
+        let default = Self::default();
+        Self {
+            limit: value["limit"]
+                .as_u64()
+                .and_then(|limit| LIMITS.into_iter().find(|allowed| u64::from(*allowed) == limit))
+                .unwrap_or(default.limit),
+            on_top: value["on_top"].as_bool().unwrap_or(default.on_top),
+            speaker: value["speaker"].as_str().and_then(|text| text.parse().ok()),
+            position: value["x"].as_f64().zip(value["y"].as_f64()).map(|(x, y)| (x as f32, y as f32)),
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        json!({
+            "limit": self.limit,
+            "on_top": self.on_top,
+            "speaker": self.speaker.map(|address| address.to_string()),
+            "x": self.position.map(|position| position.0),
+            "y": self.position.map(|position| position.1),
+        })
+        .to_string()
+    }
+
+    pub fn save(&self) {
+        let Some(path) = path() else { return };
+        let result = fs::create_dir_all(path.parent().unwrap()).and_then(|()| fs::write(&path, self.to_json()));
+        if let Err(error) = result {
+            eprintln!("Could not save settings: {error}");
+        }
+    }
+}
+
+fn path() -> Option<PathBuf> {
+    // Tests use their own folder.
+    let base = env::var_os("DENON_SETTINGS_DIR").map(PathBuf::from).or_else(|| {
+        if cfg!(windows) {
+            env::var_os("APPDATA").map(PathBuf::from)
+        } else {
+            env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+        }
+    })?;
+    Some(base.join("Denon Widget").join("settings.json"))
+}

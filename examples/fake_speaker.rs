@@ -1,0 +1,92 @@
+//! Simulated HEOS speaker, so the widget can be tried without a real one:
+//!   cargo run --example fake_speaker
+//!   DENON_ADDR=127.0.0.1:12550 cargo run
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
+    sync::{Arc, Mutex},
+    thread,
+};
+
+#[derive(Default)]
+pub struct Fake {
+    pub log: Vec<String>,
+    clients: Vec<TcpStream>,
+    volume: String,
+    mute: String,
+    input: String,
+}
+
+pub fn serve(listener: TcpListener) -> Arc<Mutex<Fake>> {
+    let fake = Arc::new(Mutex::new(Fake {
+        volume: "20".into(),
+        mute: "off".into(),
+        input: "inputs/analog_in_1".into(),
+        ..Fake::default()
+    }));
+    let shared = fake.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let shared = shared.clone();
+            shared.lock().unwrap().clients.push(stream.try_clone().unwrap());
+            thread::spawn(move || {
+                let mut writer = stream.try_clone().unwrap();
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    shared.lock().unwrap().answer(&line, &mut writer);
+                }
+            });
+        }
+    });
+    fake
+}
+
+impl Fake {
+    fn answer(&mut self, line: &str, writer: &mut TcpStream) {
+        self.log.push(line.to_owned());
+        let (command, query) = line.trim_start_matches("heos://").split_once('?').unwrap_or((line.trim_start_matches("heos://"), ""));
+        let value = query.rsplit('=').next().unwrap_or_default().to_owned();
+        let mut reply = |message: &str, payload: Value| {
+            let _ = write!(writer, "{}\r\n", json!({"heos": {"command": command, "result": "success", "message": message}, "payload": payload}));
+        };
+        match command {
+            "player/get_players" => reply("", json!([{"name": "Fake Room", "pid": -5, "ip": "127.0.0.1"}])),
+            "player/get_volume" => reply(&format!("pid=-5&level={}", self.volume), Value::Null),
+            "player/get_mute" => reply(&format!("pid=-5&state={}", self.mute), Value::Null),
+            "player/get_now_playing_media" => reply("pid=-5", json!({"mid": self.input})),
+            "browse/browse" => {
+                reply("command under process&sid=-5", Value::Null);
+                let item = |id: &str, name: &str| json!({"mid": format!("inputs/{id}"), "name": format!("Fake Room - {name}")});
+                reply("sid=-5", json!([
+                    item("cd", "CD"), item("tuner", "Tuner"), item("optical_in_1", "Optical In 1"),
+                    item("optical_in_2", "Optical In 2"), item("analog_in_1", "Analog In"),
+                ]));
+            }
+            _ => {
+                reply(query, Value::Null);
+                let event = match command {
+                    "player/set_volume" => { self.volume = value; "player_volume_changed" }
+                    "player/set_mute" => { self.mute = value; "player_volume_changed" }
+                    "browse/play_input" => { self.input = value; "player_now_playing_changed" }
+                    _ => return,
+                };
+                let message = format!("pid=-5&level={}&mute={}", self.volume, self.mute);
+                let event = json!({"heos": {"command": format!("event/{event}"), "message": message}});
+                self.clients.retain_mut(|client| write!(client, "{event}\r\n").is_ok());
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn main() {
+    let fake = serve(TcpListener::bind("127.0.0.1:12550").expect("port 12550 is in use"));
+    println!("Fake speaker on 127.0.0.1:12550");
+    let mut shown = 0;
+    loop {
+        thread::sleep(std::time::Duration::from_millis(100));
+        let log = &fake.lock().unwrap().log;
+        log[shown..].iter().for_each(|line| println!("{line}"));
+        shown = log.len();
+    }
+}

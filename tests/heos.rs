@@ -1,0 +1,111 @@
+#[path = "../examples/fake_speaker.rs"]
+mod fake_speaker;
+
+use denon_widget::{
+    heos::{Command, Input, Speaker, State, Target, Update},
+    settings::Settings,
+};
+use fake_speaker::Fake;
+use std::{
+    io::Write,
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{Arc, Mutex, mpsc::{Receiver, channel}},
+    time::Duration,
+};
+
+struct Setup {
+    speaker: Speaker,
+    updates: Receiver<Update>,
+    fake: Arc<Mutex<Fake>>,
+    address: SocketAddr,
+}
+
+impl Setup {
+    fn new(limit: u8) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let fake = fake_speaker::serve(listener);
+        let (sender, updates) = channel();
+        let speaker = Speaker::start(Target::Fixed(address), limit, move |update| drop(sender.send(update)));
+        let setup = Self { speaker, updates, fake, address };
+        setup.until(|state| state.connected);
+        setup
+    }
+
+    fn until(&self, done: impl Fn(&State) -> bool) -> State {
+        loop {
+            if let Update::State(state) = self.updates.recv_timeout(Duration::from_secs(5)).expect("state never came")
+                && done(&state)
+            {
+                return state;
+            }
+        }
+    }
+
+    fn volumes(&self) -> Vec<u8> {
+        let log = &self.fake.lock().unwrap().log;
+        log.iter().filter(|line| line.contains("set_volume")).map(|line| line.rsplit('=').next().unwrap().parse().unwrap()).collect()
+    }
+}
+
+#[test]
+fn connecting_reads_the_state_and_changes_nothing() {
+    let setup = Setup::new(40);
+    setup.speaker.send(Command::Mute(true));
+    let state = setup.until(|state| state.muted);
+    assert_eq!((state.name.as_str(), state.volume, state.limit), ("Fake Room", 20, 40));
+    assert_eq!(state.current_input.as_deref(), Some("inputs/analog_in_1"));
+    assert_eq!(state.inputs.len(), 5);
+    assert_eq!(state.inputs[2], Input { id: "inputs/optical_in_1".into(), name: "Optical 1".into() });
+    let log = setup.fake.lock().unwrap().log.clone();
+    let writes: Vec<_> = log.iter().filter(|line| line.contains("/set_") || line.contains("play_input")).collect();
+    assert_eq!(writes, ["heos://player/set_mute?pid=-5&state=on"]);
+}
+
+#[test]
+fn never_sets_a_volume_above_the_limit() {
+    let setup = Setup::new(40);
+    for level in 0..=255 {
+        setup.speaker.send(Command::Volume(level));
+    }
+    setup.until(|state| state.volume == 40);
+    for _ in 0..5 {
+        setup.speaker.send(Command::Step(1));
+    }
+    setup.speaker.send(Command::Limit(30));
+    setup.speaker.send(Command::Volume(100));
+    setup.until(|state| state.volume == 30);
+    assert!(setup.volumes().iter().all(|level| *level <= 40), "{:?}", setup.volumes());
+    assert_eq!(setup.volumes().last(), Some(&30));
+    assert!(setup.volumes().len() < 60, "a drag must skip old values: {}", setup.volumes().len());
+}
+
+#[test]
+fn follows_changes_made_elsewhere() {
+    let setup = Setup::new(40);
+    let mut remote = TcpStream::connect(setup.address).unwrap();
+    remote.write_all(b"heos://player/set_volume?pid=-5&level=55\r\n").unwrap();
+    assert_eq!(setup.until(|state| state.volume != 20).volume, 55);
+    remote.write_all(b"heos://browse/play_input?pid=-5&input=inputs/cd\r\n").unwrap();
+    setup.until(|state| state.current_input.as_deref() == Some("inputs/cd"));
+    setup.speaker.send(Command::Step(-1)); // from above the limit it goes straight to the limit
+    assert_eq!(setup.until(|state| state.volume != 55).volume, 40);
+}
+
+#[test]
+fn switches_only_to_known_inputs() {
+    let setup = Setup::new(40);
+    setup.speaker.send(Command::Input("inputs/cd&level=99".into()));
+    setup.speaker.send(Command::Input("inputs/tuner".into()));
+    setup.until(|state| state.current_input.as_deref() == Some("inputs/tuner"));
+    let log = setup.fake.lock().unwrap().log.clone();
+    assert_eq!(log.iter().filter(|line| line.contains("play_input")).count(), 1);
+}
+
+#[test]
+fn settings_survive_a_round_trip_and_garbage() {
+    let settings = Settings { limit: 30, on_top: false, speaker: "10.0.0.2:1255".parse().ok(), position: Some((5.0, 6.0)) };
+    assert_eq!(Settings::parse(&settings.to_json()), settings);
+    assert_eq!(Settings::parse("nonsense"), Settings::default());
+    assert_eq!(Settings::parse(r#"{"limit": 300}"#).limit, 40);
+}

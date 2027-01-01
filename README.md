@@ -1,0 +1,38 @@
+# Denon Widget
+
+Small desktop widget for Denon HEOS speakers (built for a Denon CEOL): volume, mute and input.
+Written in Rust with [GPUI](https://gpui.rs), one codebase for macOS and Windows.
+
+## Download
+
+GitHub builds both apps on every push: open the latest run under
+[Actions](https://github.com/Emanum/denon-systemtray/actions) and download it from "Artifacts"
+(you need to be signed in to GitHub). The apps are not signed by a registered developer, so macOS and Windows warn on first start.
+
+## Build it yourself
+
+- macOS: `./package-mac.sh` creates `build/Denon Widget.app`
+- Windows: install Rust and the Visual Studio C++ build tools, then `cargo build --release`
+  creates `target\release\denon-widget.exe`
+
+## Use
+
+- The speaker is found automatically; its address is remembered.
+- Click the menu bar / tray icon to show or hide the widget. Right-click it for the maximum volume
+  (default 40), always on top, and quit.
+- The widget never *sets* a volume above the maximum. The HEOS app and remote are not restricted.
+
+## Test without a speaker
+
+    cargo test
+    cargo run --example fake_speaker
+    DENON_ADDR=127.0.0.1:12550 cargo run
+
+With `DENON_ADDR` set, the widget never searches the network.
+
+## Code
+
+- `src/heos.rs`: HEOS protocol client, enforces the maximum volume
+- `src/discovery.rs`: finds the speaker via SSDP
+- `src/view.rs`: the window
+- `src/main.rs`: tray icon, settings, startup

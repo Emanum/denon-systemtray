@@ -1,0 +1,85 @@
+use denon_widget::{
+    heos::{Command, Input, State},
+    view::{HEIGHT, Model, WIDTH, Widget},
+};
+use gpui::{AppContext, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+use std::{cell::RefCell, rc::Rc};
+
+type Sent = Rc<RefCell<Vec<Command>>>;
+
+fn open(connected: bool, cx: &mut TestAppContext) -> (Entity<Model>, Sent, &mut VisualTestContext) {
+    let sent = Sent::default();
+    let log = sent.clone();
+    let inputs = ["cd", "tuner", "optical_in_1", "optical_in_2", "analog_in_1"];
+    let model = cx.new(|_| Model {
+        state: State {
+            connected,
+            name: "Room".into(),
+            volume: 20,
+            muted: false,
+            inputs: inputs.map(|id| Input { id: format!("inputs/{id}"), name: id.into() }).into(),
+            current_input: None,
+            limit: 40,
+        },
+        send: Box::new(move |command| log.borrow_mut().push(command)),
+    });
+    let shared = model.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| Widget::new(shared, window, cx));
+    cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+    cx.run_until_parked();
+    (model, sent, cx)
+}
+
+fn click(id: &'static str, cx: &mut VisualTestContext) {
+    let center = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not shown")).center();
+    cx.simulate_click(center, Modifiers::default());
+}
+
+#[gpui::test]
+fn buttons_send_their_command(cx: &mut TestAppContext) {
+    let (_, sent, cx) = open(true, cx);
+    for id in ["up", "down", "mute", "inputs/optical_in_2", "inputs/cd"] {
+        click(id, cx);
+    }
+    assert_eq!(*sent.borrow(), [
+        Command::Step(1), Command::Step(-1), Command::Mute(true),
+        Command::Input("inputs/optical_in_2".into()), Command::Input("inputs/cd".into()),
+    ]);
+}
+
+#[gpui::test]
+fn everything_fits_in_the_window(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(true, cx);
+    for id in ["hide", "mute", "up", "slider", "inputs/cd", "inputs/optical_in_1", "inputs/analog_in_1"] {
+        let bounds = cx.debug_bounds(id).unwrap();
+        assert!(bounds.right() <= px(WIDTH - 8.) && bounds.bottom() <= px(HEIGHT - 12.), "{id}: {bounds:?}");
+    }
+}
+
+#[gpui::test]
+fn dragging_stays_within_the_limit_and_ends_on_release(cx: &mut TestAppContext) {
+    let (_, sent, cx) = open(true, cx);
+    let slider = cx.debug_bounds("slider").unwrap();
+    let none = Modifiers::default();
+    cx.simulate_mouse_down(slider.center(), MouseButton::Left, none);
+    cx.simulate_mouse_move(point(px(5000.), px(-300.)), MouseButton::Left, none);
+    cx.simulate_mouse_move(point(px(-5000.), px(0.)), MouseButton::Left, none);
+    cx.simulate_mouse_up(point(px(-5000.), px(0.)), MouseButton::Left, none);
+    cx.simulate_mouse_move(slider.center(), None, none);
+    assert_eq!(*sent.borrow(), [Command::Volume(20), Command::Volume(40), Command::Volume(0)]);
+}
+
+#[gpui::test]
+fn sends_nothing_while_disconnected_and_no_louder_at_the_limit(cx: &mut TestAppContext) {
+    let (model, sent, cx) = open(false, cx);
+    for id in ["up", "down", "mute", "slider", "inputs/cd"] {
+        click(id, cx);
+    }
+    model.update(cx, |model, cx| {
+        (model.state.connected, model.state.volume) = (true, 40);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click("up", cx);
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+}
