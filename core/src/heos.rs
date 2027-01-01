@@ -22,6 +22,9 @@ const RETRY: Duration = Duration::from_secs(3);
 /// How long the volume is watched after power on: a speaker that is still starting reports 0.
 const WAKING: Duration = Duration::from_secs(15);
 const WAKING_POLL: Duration = Duration::from_millis(300);
+/// How long a CD may claim to have stopped, as it does on play and between tracks, before that is believed.
+const SETTLING: Duration = Duration::from_secs(4);
+const SETTLING_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Input {
@@ -161,6 +164,7 @@ struct Worker {
     power_stale: bool,
     power_checked: Instant,
     waking: Option<Waking>,
+    settling: Option<Instant>,
     state: State,
     on_update: Box<dyn Fn(Update) + Send>,
 }
@@ -179,6 +183,7 @@ impl Worker {
             power_stale: false,
             power_checked: Instant::now(),
             waking: None,
+            settling: None,
             state: State { limit: limit.min(MAX_VOLUME), ..State::default() },
             on_update,
         }
@@ -289,13 +294,22 @@ impl Worker {
                 self.refresh_power();
             }
             self.watch_waking()?;
+            if let Some(until) = self.settling {
+                self.settling = Some(until).filter(|until| Instant::now() < *until);
+                let result = self.refresh_playing();
+                lenient(result)?;
+            }
             if let Some(command) = self.waiting.pop_front() {
                 return Ok(Some(command));
             }
-            let wait = if self.waking.is_some() { WAKING_POLL } else { HEARTBEAT };
+            let wait = match (&self.waking, self.settling) {
+                (Some(_), _) => WAKING_POLL,
+                (None, Some(_)) => SETTLING_POLL,
+                (None, None) => HEARTBEAT,
+            };
             match self.inbox.recv_timeout(wait) {
                 Ok(message) => drop(self.handle(message)?),
-                Err(RecvTimeoutError::Timeout) if self.waking.is_some() => {}
+                Err(RecvTimeoutError::Timeout) if self.waking.is_some() || self.settling.is_some() => {}
                 Err(RecvTimeoutError::Timeout) => return Ok(None),
                 Err(error) => return Err(gone(error)),
             }
@@ -504,13 +518,27 @@ impl Worker {
 
     fn refresh_input(&mut self) -> Result<()> {
         let reply = self.request("player/get_now_playing_media", &format!("pid={}", self.pid))?;
-        let id = reply["payload"]["mid"].as_str().filter(|id| id.starts_with("inputs/"));
+        let id = reply["payload"]["mid"].as_str().unwrap_or_default();
+        // While a disc plays, the speaker reports "cd/cdda" instead of the input.
+        let id = if id.starts_with("cd/") { Some(CD) } else { Some(id).filter(|id| id.starts_with("inputs/")) };
         self.change(|state| state.current_input = id.map(str::to_owned));
-        if id == Some(CD) {
-            let reply = self.request("player/get_play_state", &format!("pid={}", self.pid))?;
-            self.change(|state| state.playing = field(&reply, "state") == Some("play"));
-        }
+        if id == Some(CD) { self.refresh_playing() } else { Ok(()) }
+    }
+
+    fn refresh_playing(&mut self) -> Result<()> {
+        let reply = self.request("player/get_play_state", &format!("pid={}", self.pid))?;
+        self.set_playing(field(&reply, "state"), self.settling.is_none());
         Ok(())
+    }
+
+    /// "play" and "pause" are always right, anything else only once the disc has settled.
+    fn set_playing(&mut self, reported: Option<&str>, settled: bool) {
+        match reported {
+            Some("play") => self.change(|state| state.playing = true),
+            Some("pause") => self.change(|state| state.playing = false),
+            _ if settled => self.change(|state| state.playing = false),
+            _ => {}
+        }
     }
 
     /// Replies carry no request id, so only one request is in flight at a time.
@@ -567,7 +595,13 @@ impl Worker {
                     state.muted = field(&reply, "mute") == Some("on");
                 }),
                 "event/player_now_playing_changed" => self.input_stale = true,
-                "event/player_state_changed" => self.change(|state| state.playing = field(&reply, "state") == Some("play")),
+                "event/player_state_changed" => {
+                    let reported = field(&reply, "state");
+                    if self.state.on_cd() && !matches!(reported, Some("play" | "pause")) {
+                        self.settling = Some(Instant::now() + SETTLING);
+                    }
+                    self.set_playing(reported, false);
+                }
                 _ => {}
             }
         }

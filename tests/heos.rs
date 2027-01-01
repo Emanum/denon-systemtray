@@ -213,6 +213,40 @@ fn follows_play_and_pause_made_elsewhere() {
     setup.until(|state| !state.playing);
 }
 
+#[test]
+fn a_playing_disc_still_counts_as_the_cd_input() {
+    let setup = Setup::new(40);
+    setup.speaker.send(Command::Input("inputs/cd".into()));
+    setup.speaker.send(Command::Play(true));
+    setup.until(|state| state.playing);
+    // Answered only after the input was read again.
+    setup.speaker.send(Command::Mute(true));
+    assert!(setup.until(|state| state.muted).on_cd());
+    // Also when it already plays at the start.
+    let (sender, updates) = channel();
+    let _second = Speaker::start(Target::Fixed(setup.address), 40, move |update| drop(sender.send(update)));
+    let state = loop {
+        if let Update::State(state) = updates.recv_timeout(Duration::from_secs(5)).unwrap() && state.connected {
+            break state;
+        }
+    };
+    assert!(state.on_cd() && state.playing);
+}
+
+#[test]
+fn a_false_stop_between_tracks_is_ignored_but_a_real_one_counts() {
+    let setup = Setup::new(40);
+    setup.speaker.send(Command::Input("inputs/cd".into()));
+    setup.speaker.send(Command::Play(true));
+    setup.until(|state| state.playing);
+    setup.speaker.send(Command::Skip { next: true });
+    while let Ok(update) = setup.updates.recv_timeout(Duration::from_millis(4800)) {
+        assert!(!matches!(update, Update::State(state) if !state.playing));
+    }
+    setup.fake.lock().unwrap().end();
+    setup.until(|state| !state.playing);
+}
+
 /// What the iPhone widget does: one short connection per tap.
 #[test]
 fn the_ios_bridge_controls_the_speaker() {

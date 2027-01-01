@@ -71,8 +71,28 @@ impl Fake {
 
     fn play(&mut self, playing: bool) {
         self.playing = playing;
-        let message = format!("pid=-5&state={}", if playing { "play" } else { "pause" });
-        let event = json!({"heos": {"command": "event/player_state_changed", "message": message}});
+        self.event("player_now_playing_changed");
+        self.state_event(if playing { "play" } else { "pause" });
+        if playing {
+            self.state_event("stop"); // the real one claims this too, and plays on
+        }
+    }
+
+    fn skip(&mut self, by: i32) {
+        self.track += by;
+        self.event("player_now_playing_changed");
+        self.state_event("stop");
+    }
+
+    /// The end of the disc.
+    #[allow(dead_code)]
+    pub fn end(&mut self) {
+        self.playing = false;
+        self.state_event("stop");
+    }
+
+    fn state_event(&mut self, state: &str) {
+        let event = json!({"heos": {"command": "event/player_state_changed", "message": format!("pid=-5&state={state}")}});
         self.clients.retain_mut(|client| write!(client, "{event}\r\n").is_ok());
     }
 
@@ -82,8 +102,8 @@ impl Fake {
         match line {
             "BDPLAY" => self.play(true),
             "BDPAUSE" => self.play(false),
-            "BDSKIP +" => self.track += 1,
-            "BDSKIP -" => self.track -= 1,
+            "BDSKIP +" => self.skip(1),
+            "BDSKIP -" => self.skip(-1),
             _ => {}
         }
     }
@@ -125,7 +145,7 @@ impl Fake {
             "player/get_players" => reply("", json!([{"name": "Fake Room", "pid": -5, "ip": "127.0.0.1"}])),
             "player/get_volume" => reply(&format!("pid=-5&level={}", self.sound().0), Value::Null),
             "player/get_mute" => reply(&format!("pid=-5&state={}", self.sound().1), Value::Null),
-            "player/get_now_playing_media" => reply("pid=-5", json!({"mid": self.input})),
+            "player/get_now_playing_media" => reply("pid=-5", json!({"mid": if self.input == "inputs/cd" && self.playing { "cd/cdda" } else { &self.input }})),
             "browse/browse" => {
                 reply("command under process&sid=-5", Value::Null);
                 let item = |id: &str, name: &str| json!({"mid": format!("inputs/{id}"), "name": format!("Fake Room - {name}")});
@@ -138,8 +158,8 @@ impl Fake {
                 reply(query, Value::Null);
                 let event = match command {
                     "player/set_play_state" => return self.play(value == "play"),
-                    "player/play_next" => return self.track += 1,
-                    "player/play_previous" => return self.track -= 1,
+                    "player/play_next" => return self.skip(1),
+                    "player/play_previous" => return self.skip(-1),
                     "player/set_volume" => { self.volume = value; "player_volume_changed" }
                     "player/set_mute" => { self.mute = value; "player_volume_changed" }
                     "browse/play_input" => { self.input = value; "player_now_playing_changed" }
