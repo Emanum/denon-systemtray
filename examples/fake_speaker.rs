@@ -48,6 +48,11 @@ pub fn serve(listener: TcpListener) -> Arc<Mutex<Fake>> {
 }
 
 impl Fake {
+    #[allow(dead_code)]
+    pub fn set_volume(&mut self, level: u8) {
+        self.volume = level.to_string();
+    }
+
     /// Like the real one: in standby and while starting, it reports 0 and muted.
     fn sound(&self) -> (&str, &str) {
         if self.awake.is_some_and(|at| Instant::now() >= at) { (&self.volume, &self.mute) } else { ("0", "on") }

@@ -164,6 +164,31 @@ fn follows_power_changes_made_elsewhere_without_touching_the_volume() {
     assert!(setup.volumes().is_empty());
 }
 
+/// What the iPhone widget does: one short connection per tap.
+#[test]
+fn the_ios_bridge_controls_the_speaker() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let fake = fake_speaker::serve(listener);
+    let run = |command: &str| denon_ios::run(&address, 40, command).unwrap();
+    let state = run("");
+    assert_eq!((&state["name"], &state["volume"], &state["power"]), (&"Fake Room".into(), &20.into(), &true.into()));
+    assert_eq!(state["inputs"].as_array().unwrap().len(), 5);
+    assert!(!fake.lock().unwrap().log.iter().any(|line| line.contains("/set_") || line.contains("PWON")));
+    assert_eq!(run("volume:99")["volume"], 40);
+    assert_eq!(run("mute:on")["muted"], true);
+    assert_eq!(run("mute:off")["muted"], false);
+    assert_eq!(run("input:inputs/cd")["input"], "inputs/cd");
+    assert_eq!(run("power:off")["power"], false);
+    assert_eq!(run("volume:10")["power"], false);
+
+    fake.lock().unwrap().set_volume(75);
+    let state = run("power:on");
+    assert_eq!((&state["power"], &state["volume"], &state["muted"]), (&true.into(), &40.into(), &false.into()));
+    assert!(denon_ios::run(&address, 40, "volume:loud").is_err());
+    assert!(denon_ios::run("nonsense", 40, "").is_err());
+}
+
 #[test]
 fn settings_survive_a_round_trip_and_garbage() {
     let settings = Settings { limit: 30, floating: true, on_top: false, speaker: "10.0.0.2:1255".parse().ok(), position: Some((5.0, 6.0)) };

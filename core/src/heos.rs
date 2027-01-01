@@ -95,27 +95,31 @@ impl Speaker {
     /// Starts the worker, which runs (and reconnects) for the life of the process.
     pub fn start(target: Target, limit: u8, on_update: impl Fn(Update) + Send + 'static) -> Self {
         let (sender, inbox) = channel();
-        let worker = Worker {
-            inbox,
-            lines: sender.clone(),
-            waiting: VecDeque::new(),
-            stream: None,
-            connection: 0,
-            pid: 0,
-            input_stale: false,
-            power_address: None,
-            power_stale: false,
-            power_checked: Instant::now(),
-            waking: None,
-            state: State { limit: limit.min(MAX_VOLUME), ..State::default() },
-            on_update: Box::new(on_update),
-        };
+        let worker = Worker::new(inbox, sender.clone(), limit, Box::new(on_update));
         thread::spawn(move || worker.run(target));
         Self(sender)
     }
 
     pub fn send(&self, command: Command) {
         let _ = self.0.send(Message::Command(command));
+    }
+}
+
+/// For the iOS widget, which runs only for moments: connects, runs the command, and returns
+/// the state after it. A command the speaker refuses is not an error.
+pub fn once(address: SocketAddr, limit: u8, command: Option<Command>) -> std::result::Result<State, String> {
+    let (lines, inbox) = channel();
+    let mut worker = Worker::new(inbox, lines, limit, Box::new(|_| {}));
+    let result = worker.open(address).and_then(|()| {
+        let Some(command) = command else { return Ok(()) };
+        let result = worker.execute(command);
+        lenient(result)?;
+        worker.wake_up()
+    });
+    worker.disconnect();
+    match result {
+        Ok(()) => Ok(worker.state),
+        Err(Failure::Disconnected(why) | Failure::Rejected(why)) => Err(why),
     }
 }
 
@@ -150,6 +154,24 @@ struct Worker {
 }
 
 impl Worker {
+    fn new(inbox: Receiver<Message>, lines: Sender<Message>, limit: u8, on_update: Box<dyn Fn(Update) + Send>) -> Self {
+        Self {
+            inbox,
+            lines,
+            waiting: VecDeque::new(),
+            stream: None,
+            connection: 0,
+            pid: 0,
+            input_stale: false,
+            power_address: None,
+            power_stale: false,
+            power_checked: Instant::now(),
+            waking: None,
+            state: State { limit: limit.min(MAX_VOLUME), ..State::default() },
+            on_update,
+        }
+    }
+
     fn run(mut self, target: Target) {
         self.publish();
         let (mut known, search) = match target {
@@ -168,15 +190,20 @@ impl Worker {
             if search {
                 known = None;
             }
-            if let Some(stream) = self.stream.take() {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
-            }
-            self.change(|state| state.connected = false);
+            self.disconnect();
             thread::sleep(RETRY);
         }
     }
 
-    fn session(&mut self, address: SocketAddr) -> Result<()> {
+    fn disconnect(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        self.change(|state| state.connected = false);
+    }
+
+    /// Connects and reads the whole state.
+    fn open(&mut self, address: SocketAddr) -> Result<()> {
         let stream = TcpStream::connect_timeout(&address, Duration::from_secs(4)).map_err(gone)?;
         self.connection += 1;
         let connection = self.connection;
@@ -221,8 +248,12 @@ impl Worker {
             state.name = name;
             state.inputs = inputs;
         });
-        (self.on_update)(Update::Connected(address));
+        Ok(())
+    }
 
+    fn session(&mut self, address: SocketAddr) -> Result<()> {
+        self.open(address)?;
+        (self.on_update)(Update::Connected(address));
         loop {
             match self.next_command()? {
                 Some(command) => {
@@ -332,6 +363,24 @@ impl Worker {
             lenient(result)?;
         }
         Ok(())
+    }
+
+    /// Waits until a speaker that was just turned on reports its real volume, and applies the limit.
+    fn wake_up(&mut self) -> Result<()> {
+        if self.waking.is_none() {
+            return Ok(());
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            self.watch_waking()?;
+            if self.state.volume > 0 && !self.state.muted {
+                break;
+            }
+            thread::sleep(WAKING_POLL);
+            self.collect_waiting()?;
+        }
+        let result = self.refresh_input();
+        lenient(result)
     }
 
     fn refresh_power(&mut self) {

@@ -2,6 +2,7 @@
 
 Small desktop widget for Denon HEOS speakers (built for a Denon CEOL): power, volume, mute and input.
 Written in Rust with [GPUI](https://gpui.rs), one codebase for macOS and Windows.
+There is also an [iPhone widget](#iphone-widget) that uses the same Rust code.
 
 ## Download
 
@@ -26,6 +27,23 @@ GitHub builds both apps on every push: open the latest run under
 - The power button next to the name switches between on and standby. A speaker wakes up at its own last volume;
   if the widget turned it on and that is above the maximum, the widget turns it down right after.
 
+## iPhone widget
+
+A medium Home Screen widget with power, mute, volume, and inputs (iOS 17 or later). No paid developer account is needed.
+
+1. Install Rust and Xcode, open `ios/Denon.xcodeproj`, and add your Apple ID under Xcode > Settings > Accounts.
+2. For both targets (Denon and DenonWidget), choose your team under Signing & Capabilities. If Xcode says the
+   bundle identifier is taken, change `dev.emanum.denon-ios` in both; the widget's must stay the app's plus `.widget`.
+3. Connect the iPhone, turn on Settings > Privacy & Security > Developer Mode on it, choose it in Xcode, and press Run.
+   If iOS refuses to open the app, trust yourself under Settings > General > VPN & Device Management.
+4. Open the app once and allow access to the local network. Then add the Denon widget to the Home Screen.
+
+- Tap the volume bar where the level should be; iOS widgets cannot have a draggable slider.
+- Hold the widget and tap Edit Widget to set the maximum volume (60 at first) or a fixed speaker IP.
+- iOS decides when widgets refresh, so changes made elsewhere can show up late. Every tap reads the current state.
+- With a free Apple ID the app stops working after 7 days; press Run in Xcode again.
+- In the iOS Simulator it only talks to `cargo run --example fake_speaker`.
+
 ## Test without a speaker
 
     cargo test
@@ -36,8 +54,9 @@ With `DENON_ADDR` set, the widget never searches the network.
 
 ## Code
 
-- `src/heos.rs`: HEOS and power protocol client, enforces the maximum volume
-- `src/discovery.rs`: finds the speaker via SSDP
+- `core/src/heos.rs`: HEOS and power protocol client, enforces the maximum volume
+- `core/src/discovery.rs`: finds the speaker via SSDP
 - `src/view.rs`: what the widget looks like
 - `src/settings_view.rs`: the settings window
+- `ios/`: the iPhone widget in SwiftUI; `ios/bridge` connects it to `core`
 - `src/main.rs`: tray icon, menu, and placing the window

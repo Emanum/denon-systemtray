@@ -1,0 +1,12 @@
+[package]
+name = "denon-ios"
+version = "0.3.0"
+edition = "2024"
+description = "C interface to denon-core for the iOS widget"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+denon-core = { path = "../../core" }
+serde_json = "1"
