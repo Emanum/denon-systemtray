@@ -66,7 +66,10 @@ fn main() {
         });
         let tray = TrayIconBuilder::new();
         // macOS recolors a template icon to match the menu bar.
-        let tray = if cfg!(target_os = "macos") { tray.with_icon_templated(icon()) } else { tray.with_icon(icon()) };
+        #[cfg(target_os = "macos")]
+        let tray = tray.with_icon_templated(icon());
+        #[cfg(not(target_os = "macos"))]
+        let tray = tray.with_icon(icon());
         let tray = tray
             .with_tooltip("Denon Widget")
             .with_menu(Box::new(menu(&settings)))
