@@ -44,8 +44,8 @@ struct Panel: View {
                 Group {
                     volume(state)
                     Spacer(minLength: 0)
-                    if let playing = state.cd {
-                        cd(playing, title: state.title)
+                    if let playing = state.playing {
+                        player(playing, state)
                         Spacer(minLength: 0)
                     }
                     inputs(state)
@@ -94,7 +94,7 @@ struct Panel: View {
                 Text("\(state.volume)").font(.title3.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
             }
         }
-        .frame(height: state.cd == nil ? 28 : 24)
+        .frame(height: state.playing == nil ? 28 : 24)
         .buttonStyle(.plain)
     }
 
@@ -130,19 +130,21 @@ struct Panel: View {
             .contentShape(Rectangle())
             Image(systemName: "speaker.wave.3.fill").font(.system(size: 14)).accessibilityHidden(true)
         }
-        .frame(height: state.cd == nil ? 34 : 26)
+        .frame(height: state.playing == nil ? 34 : 26)
         .buttonStyle(.plain)
     }
 
-    private func cd(_ playing: Bool, title: String?) -> some View {
-        HStack(spacing: 0) {
-            Text(title ?? "CD")
+    /// The title or station, then previous, play or pause, next.
+    private func player(_ playing: Bool, _ state: SpeakerState) -> some View {
+        let kind = state.station == nil ? "track" : "station"
+        return HStack(spacing: 0) {
+            Text(state.title ?? "")
                 .font(.footnote.weight(.medium))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            cdButton("backward.fill", "Previous track", "previous")
+            cdButton("backward.fill", "Previous \(kind)", "previous")
             cdButton(playing ? "pause.fill" : "play.fill", playing ? "Pause" : "Play", playing ? "pause" : "play")
-            cdButton("forward.fill", "Next track", "next")
+            cdButton("forward.fill", "Next \(kind)", "next")
         }
         .frame(height: 30)
         .buttonStyle(.plain)
@@ -161,29 +163,37 @@ struct Panel: View {
 
     private func inputs(_ state: SpeakerState) -> some View {
         // Smaller while the CD row needs room.
-        let size: CGFloat = state.cd == nil ? 34 : 24
+        let size: CGFloat = state.playing == nil ? 34 : 24
         return HStack(alignment: .top, spacing: 0) {
             ForEach(state.inputs.prefix(5), id: \.self) { input in
-                let selected = !state.standby && input.id == state.input
-                Button(intent: ControlIntent("input:\(input.id)", target)) {
-                    VStack(spacing: state.cd == nil ? 3 : 1) {
-                        Image(systemName: icon(input.id))
-                            .font(.system(size: state.cd == nil ? 15 : 12, weight: .medium))
-                            .foregroundStyle(selected ? Color.white : .primary)
-                            .frame(width: size, height: size)
-                            .background(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary.opacity(0.12)), in: Circle())
-                        Text(input.name)
-                            .font(.system(size: 10))
-                            .lineLimit(1)
-                            .foregroundStyle(selected ? .primary : .secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                tile(input.name, icon(input.id), "input:\(input.id)", selected: input.id == state.input, size, state)
+            }
+            if let station = Speaker.firstStation(of: state) {
+                let on = state.station != nil
+                tile("Radio", "radio", on ? "cd:play" : "station:\(station.id)", selected: on, size, state)
             }
         }
         .buttonStyle(.plain)
+    }
+
+    private func tile(_ name: String, _ symbol: String, _ command: String, selected: Bool, _ size: CGFloat, _ state: SpeakerState) -> some View {
+        let selected = selected && !state.standby
+        return Button(intent: ControlIntent(command, target)) {
+            VStack(spacing: state.playing == nil ? 3 : 1) {
+                Image(systemName: symbol)
+                    .font(.system(size: state.playing == nil ? 15 : 12, weight: .medium))
+                    .foregroundStyle(selected ? Color.white : .primary)
+                    .frame(width: size, height: size)
+                    .background(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary.opacity(0.12)), in: Circle())
+                Text(name)
+                    .font(.system(size: 10))
+                    .lineLimit(1)
+                    .foregroundStyle(selected ? .primary : .secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func icon(_ id: String) -> String {

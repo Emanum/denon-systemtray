@@ -47,8 +47,8 @@ struct Provider: AppIntentTimelineProvider {
         // iOS allows a limited number of updates a day; every tap updates at once.
         let target = configuration.target
         if let state = Speaker.kept(address: target.address, limit: target.limit) {
-            // A CD that was just selected may turn out to have no disc, so look again soon.
-            return Timeline(entries: [Entry(date: .now, state: state, target: target)], policy: .after(.now + (state.cd == nil ? 15 : 1) * 60))
+            // A CD that was just selected may have no disc, and a station may not start, so look again soon.
+            return Timeline(entries: [Entry(date: .now, state: state, target: target)], policy: .after(.now + (state.playing == nil ? 15 : 1) * 60))
         }
         return Timeline(entries: [await read(configuration)], policy: .after(.now + 15 * 60))
     }
@@ -67,7 +67,7 @@ struct DenonWidget: Widget {
                 .containerBackground(.background, for: .widget)
         }
         .configurationDisplayName("Denon")
-        .description("Power, volume, mute, input and CD.")
+        .description("Power, volume, mute, input, CD and radio.")
         .supportedFamilies([.systemMedium])
     }
 }

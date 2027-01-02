@@ -5,7 +5,7 @@ use crate::{
 };
 use gpui::{
     App, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, MouseButton, Rgba, Role, SharedString, Stateful,
-    Svg, Toggled, Window, WindowAppearance, WindowControlArea, actions, div, prelude::*, px, rgb, rgba, size, svg,
+    Svg, Toggled, Window, WindowAppearance, WindowControlArea, actions, div, prelude::*, px, rgb, rgba, size,
 };
 
 pub const WIDTH: f32 = 320.;
@@ -30,7 +30,7 @@ pub fn bind_keys(cx: &mut App) {
 
 /// The window height needed for this state.
 pub fn height(state: &State) -> f32 {
-    base_height(state.inputs.len()) + if state.on_cd() { GAP + CD_ROW } else { 0. }
+    base_height(state.inputs.len()) + if state.now_playing().is_some() { GAP + CD_ROW } else { 0. }
 }
 
 /// The most it can become without being opened again.
@@ -47,6 +47,8 @@ fn base_height(inputs: usize) -> f32 {
 /// What the window shows, and where its commands go.
 pub struct Model {
     pub state: State,
+    /// What the radio starts with.
+    pub last_station: Option<String>,
     pub send: Box<dyn Fn(Command)>,
     pub open_settings: fn(&mut App),
 }
@@ -103,9 +105,11 @@ impl Theme {
 
 macro_rules! icon {
     ($name:literal) => {
-        svg().data(include_bytes!(concat!("../icons/", $name, ".svg"))).flex_none()
+        gpui::svg().data(include_bytes!(concat!("../icons/", $name, ".svg"))).flex_none()
     };
 }
+
+pub(crate) use icon;
 
 fn input_icon(id: &str) -> Svg {
     match id.trim_start_matches("inputs/") {
@@ -246,6 +250,7 @@ impl Widget {
     }
 
     fn inputs(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let radio = state.connected.then(|| self.radio(state, theme, cx));
         let rows = state.inputs.chunks(INPUTS_PER_ROW).map(|row| {
             let tiles = row.iter().map(|input| {
                 let selected = state.ready() && state.current_input.as_ref() == Some(&input.id);
@@ -286,6 +291,8 @@ impl Widget {
                     .h(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Input")
+                    .child(div().flex_1())
+                    .children(radio)
                     .child(
                         round("settings".into(), 26., rgba(0x00000000), true, theme)
                             .border_color(rgba(0x00000000))
@@ -298,7 +305,42 @@ impl Widget {
             .children(rows)
     }
 
-    /// The title, then previous, play or pause, next.
+    fn radio(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = state.on_radio();
+        let color = if on { theme.on_icon } else { theme.text };
+        round("radio".into(), 26., if on { theme.on } else { theme.track }, state.ready(), theme)
+            .w_auto()
+            .gap_1()
+            .pl(px(7.))
+            .pr(px(10.))
+            .mr_1()
+            .when(state.standby(), |button| button.opacity(OFF))
+            .text_size(px(11.))
+            .text_color(color)
+            .aria_label("Radio")
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .on_click(cx.listener(|widget, _, _, cx| {
+                let model = widget.model.read(cx);
+                let state = &model.state;
+                if !state.ready() {
+                    return;
+                }
+                if state.on_radio() {
+                    if !state.playing {
+                        widget.send(Command::Play(true), cx);
+                    }
+                } else if let Some(station) = state.first_station(model.last_station.as_deref()) {
+                    let id = station.id.clone();
+                    widget.send(Command::Station(id), cx);
+                } else {
+                    (model.open_settings)(cx); // to choose stations
+                }
+            }))
+            .child(icon!("radio").size(px(16.)).text_color(color))
+            .child("Radio")
+    }
+
+    /// The title or station, then previous, play or pause, next.
     fn cd(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let button = |id: &'static str, label: &'static str, icon: Svg, command: Command, cx: &mut Context<Self>| {
             round(id.into(), 34., rgba(0x00000000), true, theme)
@@ -325,11 +367,11 @@ impl Widget {
                     .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
-                    .child(state.title.clone().unwrap_or_else(|| "CD".into())),
+                    .child(state.now_playing().unwrap_or_default().to_owned()),
             )
-            .child(button("previous", "Previous track", icon!("previous"), Command::Skip { next: false }, cx))
+            .child(button("previous", if state.on_cd() { "Previous track" } else { "Previous station" }, icon!("previous"), Command::Skip { next: false }, cx))
             .child(button("play", label, icon, Command::Play(!playing), cx))
-            .child(button("next", "Next track", icon!("next"), Command::Skip { next: true }, cx))
+            .child(button("next", if state.on_cd() { "Next track" } else { "Next station" }, icon!("next"), Command::Skip { next: true }, cx))
     }
 }
 
@@ -359,7 +401,7 @@ pub(crate) fn card(theme: &Theme) -> Div {
         .border_color(theme.line)
 }
 
-fn round(id: SharedString, size: f32, background: Rgba, enabled: bool, theme: &Theme) -> Stateful<Div> {
+pub(crate) fn round(id: SharedString, size: f32, background: Rgba, enabled: bool, theme: &Theme) -> Stateful<Div> {
     let (hover, ring) = (theme.hover, theme.text);
     div()
         .id(id.clone())
@@ -409,6 +451,6 @@ impl Render for Widget {
             .text_size(px(13.))
             .child(self.sound(&state, &theme, cx))
             .child(self.inputs(&state, &theme, cx))
-            .when(state.on_cd(), |root| root.child(self.cd(&state, &theme, cx)))
+            .when(state.now_playing().is_some(), |root| root.child(self.cd(&state, &theme, cx)))
     }
 }

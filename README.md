@@ -21,6 +21,8 @@ GitHub builds both apps on every push: open the latest run under
 - The speaker is found automatically; its address is remembered.
 - Click the menu bar / tray icon to open the panel; click anywhere else or press Escape to close it.
 - When the input is CD, a row with the current title, previous track, play/pause and next track appears below the inputs.
+- Radio plays internet stations. The same row then skips through your stations; search, add and remove them in the settings.
+  They are your HEOS favorites, so the speaker needs to be signed in to a HEOS account (in the HEOS app). Without one, everything else works.
 - The settings (in the panel, or right-click the icon) hold the maximum volume and the option to use a
   floating window instead of the panel.
 - The widget never *sets* a volume above the maximum. It is 60 at first and can be set
@@ -30,7 +32,8 @@ GitHub builds both apps on every push: open the latest run under
 
 ## iPhone widget
 
-A medium Home Screen widget with power, mute, volume, inputs, and the title and controls of the CD while the input is CD (iOS 17 or later). No paid developer account is needed.
+A medium Home Screen widget with power, mute, volume, inputs, the title and controls of the CD while the input is CD, and the radio
+(iOS 17 or later). No paid developer account is needed.
 
 1. Install Rust and Xcode, open `ios/Denon.xcodeproj`, and add your Apple ID under Xcode > Settings > Accounts.
 2. For both targets (Denon and DenonWidget), choose your team under Signing & Capabilities. If Xcode says the

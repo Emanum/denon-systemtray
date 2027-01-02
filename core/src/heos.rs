@@ -16,6 +16,13 @@ const POWER_PORT: u16 = 23;
 /// The top of the HEOS volume range.
 pub const MAX_VOLUME: u8 = 100;
 const CD: &str = "inputs/cd";
+/// HEOS numbers of its sources and options.
+const TUNEIN: u16 = 3;
+const FAVORITES: u16 = 1028;
+const ADD_FAVORITE: u8 = 19;
+const REMOVE_FAVORITE: u8 = 20;
+/// The speaker asks the internet for these, which must not hold up the rest for long.
+const ONLINE_TIMEOUT: Duration = Duration::from_secs(5);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(6);
 const HEARTBEAT: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(3);
@@ -33,6 +40,14 @@ pub struct Input {
     pub name: String,
 }
 
+/// An internet radio station.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Station {
+    /// HEOS media id, exactly as the speaker sent it.
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub connected: bool,
@@ -45,10 +60,19 @@ pub struct State {
     pub inputs: Vec<Input>,
     /// None while streaming.
     pub current_input: Option<String>,
-    /// Only kept up to date while the CD plays.
+    /// Only kept up to date for the CD and the radio.
     pub playing: bool,
     /// What the CD plays, as the speaker calls it, e.g. "Titel 1".
     pub title: Option<String>,
+    /// The internet radio station that is on.
+    pub station: Option<Station>,
+    /// The HEOS favorites. None if unknown, as without a HEOS account.
+    pub stations: Option<Vec<Station>>,
+    /// What the last search found.
+    pub found: Vec<Station>,
+    pub searching: bool,
+    /// Why the last search or change of the stations did not work.
+    pub notice: Option<String>,
     /// The widget never sets a volume above this.
     pub limit: u8,
 }
@@ -61,6 +85,25 @@ impl State {
     /// The CD can be controlled.
     pub fn on_cd(&self) -> bool {
         self.ready() && self.current_input.as_deref() == Some(CD)
+    }
+
+    pub fn on_radio(&self) -> bool {
+        self.ready() && self.station.is_some()
+    }
+
+    /// What can be played, paused and skipped, if anything: the name of the station or the title of the CD.
+    pub fn now_playing(&self) -> Option<&str> {
+        match &self.station {
+            _ if self.on_cd() => Some(self.title.as_deref().unwrap_or("CD")),
+            Some(station) if self.ready() => Some(&station.name),
+            _ => None,
+        }
+    }
+
+    /// The station the radio starts with: the last one if it is still a favorite, else the first.
+    pub fn first_station(&self, last: Option<&str>) -> Option<&Station> {
+        let stations = self.stations.as_deref()?;
+        stations.iter().find(|station| Some(station.id.as_str()) == last).or(stations.first())
     }
 
     /// Volume, mute and input can be changed.
@@ -78,10 +121,18 @@ pub enum Command {
     Step(i8),
     Mute(bool),
     Input(String),
-    /// Play or pause the CD.
+    /// Play or pause the CD or the radio.
     Play(bool),
-    /// The next or the previous track of the CD.
+    /// The next or the previous track of the CD, or favorite station.
     Skip { next: bool },
+    /// Plays one of the favorites.
+    Station(String),
+    /// Reads the favorites again.
+    ReadStations,
+    FindStations(String),
+    AddStation(Station),
+    /// By its id.
+    RemoveStation(String),
     Limit(u8),
 }
 
@@ -128,12 +179,19 @@ pub fn once(address: SocketAddr, limit: u8, command: Option<Command>) -> std::re
     let (lines, inbox) = channel();
     let mut worker = Worker::new(inbox, lines, limit, Box::new(|_| {}));
     let result = worker.open(address).and_then(|()| {
-        let Some(command) = command else { return worker.settle() };
+        let Some(command) = command else {
+            worker.refresh_stations()?;
+            return worker.settle();
+        };
+        // Takes time, so only when needed.
+        if matches!(command, Command::Station(_)) || worker.state.on_radio() && matches!(command, Command::Skip { .. }) {
+            worker.refresh_stations()?;
+        }
         let selects_cd = command == Command::Input(CD.into());
-        let sets_playing = selects_cd || matches!(command, Command::Play(_));
         let skips = matches!(command, Command::Skip { .. });
+        let sets_playing = selects_cd || matches!(command, Command::Play(_) | Command::Station(_)) || skips && worker.state.on_radio();
         let result = worker.execute(command);
-        if skips && result.is_ok() {
+        if skips && worker.state.on_cd() && result.is_ok() {
             worker.await_title()?;
         }
         if selects_cd && result.is_ok() {
@@ -157,6 +215,14 @@ enum Failure {
     /// The speaker said no; the connection is fine.
     Rejected(String),
     Disconnected(String),
+}
+
+/// What the speaker says is on.
+struct Media {
+    input: Option<String>,
+    /// Only of the CD.
+    title: Option<String>,
+    station: Option<Station>,
 }
 
 struct Waking {
@@ -284,6 +350,7 @@ impl Worker {
     fn session(&mut self, address: SocketAddr) -> Result<()> {
         self.open(address)?;
         (self.on_update)(Update::Connected(address));
+        self.refresh_stations()?;
         loop {
             match self.next_command()? {
                 Some(command) => {
@@ -309,7 +376,7 @@ impl Worker {
             self.watch_waking()?;
             if let Some(until) = self.settling {
                 self.settling = Some(until).filter(|until| Instant::now() < *until);
-                let result = self.refresh_playing().and_then(|()| self.refresh_title());
+                let result = self.refresh_playing().and_then(|()| if self.state.on_cd() { self.refresh_title() } else { Ok(()) });
                 lenient(result)?;
             }
             if let Some(command) = self.waiting.pop_front() {
@@ -372,11 +439,46 @@ impl Worker {
                 self.change(|state| {
                     state.current_input = Some(id);
                     state.title = None;
+                    state.station = None;
                 });
                 Ok(())
             }
+            Command::Station(id) => {
+                let stations = self.state.stations.as_deref().unwrap_or_default();
+                let station = stations.iter().find(|station| station.id == id).cloned();
+                self.play_station(station.ok_or_else(|| Failure::Rejected(format!("unknown station {id}")))?)
+            }
+            Command::ReadStations => {
+                self.change(|state| state.notice = None);
+                self.refresh_stations()
+            }
+            Command::FindStations(text) => self.find_stations(&text),
+            Command::AddStation(Station { id, name }) => {
+                self.change_stations(&format!("sid={TUNEIN}&option={ADD_FAVORITE}&mid={id}&name={}", encode(&name)))
+            }
+            Command::RemoveStation(id) => self.change_stations(&format!("option={REMOVE_FAVORITE}&mid={id}")),
+            Command::Skip { next } if self.state.on_radio() => {
+                let stations = self.state.stations.as_deref().unwrap_or_default();
+                let count = stations.len();
+                let now = stations.iter().position(|station| Some(station) == self.state.station.as_ref());
+                let station = match (now, next) {
+                    _ if count == 0 => return Err(Failure::Rejected("there are no favorite stations".into())),
+                    (Some(now), true) => (now + 1) % count,
+                    (Some(now), false) => (now + count - 1) % count,
+                    (None, true) => 0,
+                    (None, false) => count - 1,
+                };
+                self.play_station(stations[station].clone())
+            }
+            Command::Play(play) if self.state.on_radio() => {
+                // A live stream can only be stopped.
+                let value = if play { "play" } else { "stop" };
+                self.request("player/set_play_state", &format!("pid={pid}&state={value}"))?;
+                self.change(|state| state.playing = play);
+                Ok(())
+            }
             Command::Play(_) | Command::Skip { .. } if self.state.current_input.as_deref() != Some(CD) => {
-                Err(Failure::Rejected(format!("{command:?}: the input is not CD")))
+                Err(Failure::Rejected(format!("{command:?}: neither CD nor radio is on")))
             }
             Command::Play(play) => {
                 let (value, denon) = if play { ("play", "BDPLAY") } else { ("pause", "BDPAUSE") };
@@ -388,6 +490,87 @@ impl Worker {
             Command::Skip { next: false } => self.control_cd("player/play_previous", &format!("pid={pid}"), "BDSKIP -"),
             Command::Limit(_) => Ok(()),
         }
+    }
+
+    fn play_station(&mut self, station: Station) -> Result<()> {
+        let pid = self.pid;
+        let query = format!("pid={pid}&sid={FAVORITES}&mid={}&name={}", station.id, encode(&station.name));
+        if let Err(Failure::Rejected(why)) = self.online("browse/play_stream", &query) {
+            // By its place in the list instead, which has to be up to date for that.
+            eprintln!("rejected: {why}");
+            self.refresh_stations()?;
+            let stations = self.state.stations.as_deref().unwrap_or_default();
+            let Some(place) = stations.iter().position(|other| other.id == station.id) else { return Err(Failure::Rejected(why)) };
+            self.online("browse/play_preset", &format!("pid={pid}&preset={}", place + 1))?;
+        }
+        self.change(|state| {
+            state.current_input = None;
+            state.title = None;
+            state.station = Some(station);
+            state.playing = true;
+        });
+        Ok(())
+    }
+
+    /// Never an error for the caller unless the connection is gone: without a HEOS account there are just no favorites.
+    fn refresh_stations(&mut self) -> Result<()> {
+        let stations = match self.online("browse/browse", &format!("sid={FAVORITES}")) {
+            Ok(reply) => Some(stations(&reply)),
+            Err(Failure::Rejected(why)) => {
+                eprintln!("no favorites: {why}");
+                self.change(|state| state.notice = Some(explain(&why)));
+                None
+            }
+            Err(gone) => return Err(gone),
+        };
+        self.change(|state| state.stations = stations);
+        // The one that is on may have been read before the favorites were known.
+        if self.state.station.is_some() {
+            let result = self.refresh_input();
+            lenient(result)?;
+        }
+        Ok(())
+    }
+
+    fn find_stations(&mut self, text: &str) -> Result<()> {
+        let text: String = text.chars().filter(|letter| !letter.is_control()).take(100).collect();
+        self.change(|state| {
+            state.searching = true;
+            state.notice = None;
+            state.found.clear();
+        });
+        let result = self.search(text.trim());
+        self.change(|state| {
+            state.searching = false;
+            match &result {
+                Ok(found) if found.is_empty() => state.notice = Some("Nothing found".into()),
+                Ok(found) => state.found = found.clone(),
+                Err(Failure::Rejected(why) | Failure::Disconnected(why)) => state.notice = Some(explain(why)),
+            }
+        });
+        result.map(drop)
+    }
+
+    fn search(&mut self, text: &str) -> Result<Vec<Station>> {
+        let criteria = self.online("browse/get_search_criteria", &format!("sid={TUNEIN}"))?;
+        let criteria = criteria["payload"].as_array().cloned().unwrap_or_default();
+        let station = criteria.iter().find(|one| one["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case("station")));
+        // The specification calls it "scid" and sends text, but numbers would do too.
+        let id = station.map(|one| one["scid"].to_string().replace('"', "")).unwrap_or_else(|| "3".into());
+        let reply = self.online("browse/search", &format!("sid={TUNEIN}&search={}&scid={id}", encode(text)))?;
+        Ok(stations(&reply))
+    }
+
+    fn change_stations(&mut self, query: &str) -> Result<()> {
+        let result = self.online("browse/set_service_option", query);
+        self.change(|state| {
+            state.notice = match &result {
+                Ok(_) => None,
+                Err(Failure::Rejected(why) | Failure::Disconnected(why)) => Some(explain(why)),
+            }
+        });
+        result?;
+        self.refresh_stations()
     }
 
     /// HEOS is made for streaming and may refuse to control a CD. Denon's own protocol has commands for that.
@@ -533,18 +716,19 @@ impl Worker {
     }
 
     fn refresh_input(&mut self) -> Result<()> {
-        let (input, title) = self.read_media()?;
-        let cd = input.as_deref() == Some(CD);
+        let Media { input, title, station } = self.read_media()?;
+        let controlled = input.as_deref() == Some(CD) || station.is_some();
         self.change(|state| {
             state.current_input = input;
             state.title = title;
+            state.station = station;
         });
-        if cd { self.refresh_playing() } else { Ok(()) }
+        if controlled { self.refresh_playing() } else { Ok(()) }
     }
 
     /// Leaves the input alone: just after a switch the speaker still reports the old one.
     fn refresh_title(&mut self) -> Result<()> {
-        let (input, title) = self.read_media()?;
+        let Media { input, title, .. } = self.read_media()?;
         if input.as_deref() == Some(CD) && self.state.on_cd() {
             self.change(|state| state.title = title);
         }
@@ -563,16 +747,24 @@ impl Worker {
         Ok(())
     }
 
-    /// The input, and the title if it is the CD.
-    fn read_media(&mut self) -> Result<(Option<String>, Option<String>)> {
+    fn read_media(&mut self) -> Result<Media> {
         let reply = self.request("player/get_now_playing_media", &format!("pid={}", self.pid))?;
         let media = &reply["payload"];
-        let id = media["mid"].as_str().unwrap_or_default();
+        let mid = media["mid"].as_str().unwrap_or_default();
         // While a disc plays, the speaker reports "cd/cdda" instead of the input.
-        let id = if id.starts_with("cd/") { Some(CD) } else { Some(id).filter(|id| id.starts_with("inputs/")) };
+        let id = if mid.starts_with("cd/") { Some(CD) } else { Some(mid).filter(|id| id.starts_with("inputs/")) };
         // Without a track it may send the name of the input, like "Living Room - CD".
         let title = media["song"].as_str().map(str::trim).filter(|title| id == Some(CD) && !title.is_empty() && !title.ends_with(" - CD"));
-        Ok((id.map(str::to_owned), title.map(str::to_owned)))
+        // Inputs and the CD call themselves stations too.
+        let station = (id.is_none() && media["type"] == "station").then(|| {
+            let name = decode(media["station"].as_str().unwrap_or_default());
+            let album = media["album_id"].as_str().unwrap_or_default();
+            let favorites = self.state.stations.as_deref().unwrap_or_default();
+            // A favorite can play under another id than the one in the list.
+            let known = favorites.iter().find(|one| one.id == mid || one.id == album).or_else(|| favorites.iter().find(|one| one.name == name));
+            known.cloned().unwrap_or_else(|| Station { id: mid.to_owned(), name: if name.is_empty() { "Radio".into() } else { name } })
+        });
+        Ok(Media { input: id.map(str::to_owned), title: title.map(str::to_owned), station })
     }
 
     fn refresh_playing(&mut self) -> Result<()> {
@@ -581,10 +773,10 @@ impl Worker {
         Ok(())
     }
 
-    /// Waits while the CD claims to have stopped, until it says otherwise or that can be believed.
+    /// Waits while the CD or the radio claims to have stopped, until it says otherwise or that can be believed.
     fn settle(&mut self) -> Result<()> {
         let deadline = Instant::now() + SETTLING;
-        while self.state.on_cd() {
+        while self.state.on_cd() || self.state.on_radio() {
             let reply = self.request("player/get_play_state", &format!("pid={}", self.pid))?;
             let reported = field(&reply, "state");
             let settled = Instant::now() >= deadline;
@@ -609,25 +801,46 @@ impl Worker {
 
     /// Replies carry no request id, so only one request is in flight at a time.
     fn request(&mut self, command: &str, query: &str) -> Result<Value> {
+        self.send(command, query)?;
+        self.reply(command, REPLY_TIMEOUT, |_| true).and_then(|reply| reply.ok_or_else(|| gone("no answer")))
+    }
+
+    /// For what the speaker looks up on the internet: no answer does not mean that the connection is gone.
+    fn online(&mut self, command: &str, query: &str) -> Result<Value> {
+        self.send(command, query)?;
+        // The source tells this answer from a late one to an earlier request.
+        let source = query.split('&').find(|pair| pair.starts_with("sid=")).unwrap_or_default();
+        let fits = |text: &str| !text.contains("sid=") || text.contains(source);
+        self.reply(command, ONLINE_TIMEOUT, fits)?.ok_or_else(|| Failure::Rejected(format!("{command}: no answer")))
+    }
+
+    fn send(&mut self, command: &str, query: &str) -> Result<()> {
         let separator = if query.is_empty() { "" } else { "?" };
         let line = format!("heos://{command}{separator}{query}\r\n");
         let stream = self.stream.as_mut().ok_or_else(|| Failure::Disconnected("no connection".into()))?;
-        stream.write_all(line.as_bytes()).map_err(gone)?;
+        stream.write_all(line.as_bytes()).map_err(gone)
+    }
 
-        let deadline = Instant::now() + REPLY_TIMEOUT;
+    /// None if it does not come in time.
+    fn reply(&mut self, command: &str, timeout: Duration, fits: impl Fn(&str) -> bool) -> Result<Option<Value>> {
+        let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let message = self.inbox.recv_timeout(left).map_err(gone)?;
+            let message = match self.inbox.recv_timeout(left) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(error) => return Err(gone(error)),
+            };
             let Some(reply) = self.handle(message)? else { continue };
             if reply["heos"]["command"] != command {
                 continue;
             }
             let text = reply["heos"]["message"].as_str().unwrap_or_default();
-            if text.starts_with("command under process") {
+            if text.starts_with("command under process") || !fits(text) {
                 continue; // the real reply follows
             }
             if reply["heos"]["result"] == "success" {
-                return Ok(reply);
+                return Ok(Some(reply));
             }
             return Err(Failure::Rejected(format!("{command}: {text}")));
         }
@@ -664,7 +877,7 @@ impl Worker {
                 "event/player_state_changed" => {
                     let reported = field(&reply, "state");
                     // Also on play: a disc that just loaded gets its title around then.
-                    if self.state.on_cd() && reported != Some("pause") {
+                    if (self.state.on_cd() || self.state.on_radio()) && reported != Some("pause") {
                         self.settling = Some(Instant::now() + SETTLING);
                     }
                     self.set_playing(reported, false);
@@ -708,6 +921,38 @@ fn power_state(text: &[u8]) -> Option<bool> {
         "PWSTANDBY" => Some(false),
         _ => None,
     })
+}
+
+/// The stations in a list from the speaker.
+fn stations(reply: &Value) -> Vec<Station> {
+    let items = reply["payload"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let station = |item: &Value| {
+        let (id, name) = (item["mid"].as_str()?, item["name"].as_str()?);
+        (item["type"] == "station" && !id.is_empty()).then(|| Station { id: id.to_owned(), name: decode(name).trim().to_owned() })
+    };
+    items.iter().filter_map(station).collect()
+}
+
+/// Turns what the speaker answered into something to show.
+fn explain(why: &str) -> String {
+    let lower = why.to_lowercase();
+    if lower.contains("logged in") || lower.contains("eid=8&") || lower.contains("signed") {
+        "Sign in to your HEOS account in the HEOS app first".into()
+    } else if why.ends_with("no answer") {
+        "The speaker did not answer in time".into()
+    } else {
+        let text = why.split("text=").nth(1).and_then(|text| text.split('&').next());
+        format!("Did not work: {}", text.unwrap_or(why).replace('_', " "))
+    }
+}
+
+/// HEOS needs these three written differently.
+fn encode(text: &str) -> String {
+    text.replace('%', "%25").replace('&', "%26").replace('=', "%3D")
+}
+
+fn decode(text: &str) -> String {
+    text.replace("%26", "&").replace("%3D", "=").replace("%25", "%")
 }
 
 fn gone(error: impl std::fmt::Display) -> Failure {

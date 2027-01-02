@@ -81,6 +81,7 @@ fn main() {
         let commands = speaker.clone();
         let model = cx.new(|_| Model {
             state: State { limit: settings.limit, ..State::default() },
+            last_station: settings.station.clone(),
             send: Box::new(move |command| commands.send(command)),
             open_settings: show_settings,
         });
@@ -113,8 +114,16 @@ fn main() {
 fn handle(event: Event, cx: &mut App) {
     match event {
         Event::Speaker(Update::State(state)) => {
-            let model = cx.global::<Desktop>().model.clone();
+            let desktop = cx.global::<Desktop>();
+            let model = desktop.model.clone();
+            // Only favorites can be started again.
+            let favorite = state.station.as_ref().filter(|station| state.stations.as_ref().is_some_and(|all| all.contains(station)));
+            let station = favorite.map(|station| station.id.clone()).filter(|id| desktop.settings.station.as_ref() != Some(id));
+            if station.is_some() {
+                change(cx, |settings| settings.station = station.clone());
+            }
             model.update(cx, |model, cx| {
+                model.last_station = station.or(model.last_station.take());
                 model.state = state;
                 cx.notify();
             });
@@ -150,7 +159,9 @@ fn show_settings(cx: &mut App) {
     if open.is_some_and(|window| window.update(cx, |_, window, _| window.activate_window()).is_ok()) {
         return;
     }
-    let settings = cx.global::<Desktop>().settings.clone();
+    let desktop = cx.global::<Desktop>();
+    let (settings, model) = (desktop.settings.clone(), desktop.model.clone());
+    desktop.speaker.send(Command::ReadStations); // may have changed in the HEOS app
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(settings_view::WIDTH), px(settings_view::HEIGHT)), cx)),
         titlebar: Some(TitlebarOptions { title: Some("Settings".into()), ..Default::default() }),
@@ -159,7 +170,7 @@ fn show_settings(cx: &mut App) {
         ..WindowOptions::default()
     };
     let window = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| SettingsView::new(settings, apply_settings, window, cx))
+        cx.new(|cx| SettingsView::new(settings, model, apply_settings, window, cx))
     });
     cx.spawn(async move |cx| match window.await {
         Ok(window) => cx.update(|cx| cx.global_mut::<Desktop>().settings_window = Some(window)),

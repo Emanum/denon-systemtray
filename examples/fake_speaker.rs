@@ -10,6 +10,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// What a search can find, as the real one writes it.
+const FOUND: [(&str, &str); 6] = [
+    ("s1", "Radio One"), ("s2", "Rock %26 Pop FM"), ("s3", "Jazz Night"), ("s4", "News 24"), ("s5", "Classic"), ("s6", "A Station With a Very Long Name That Goes On"),
+];
+
 #[derive(Default)]
 pub struct Fake {
     pub log: Vec<String>,
@@ -21,6 +26,15 @@ pub struct Fake {
     pub track: i32,
     /// Until then it claims that a playing disc has stopped.
     pub claims_stop: Option<Instant>,
+    /// The HEOS favorites: id and name.
+    pub favorites: Vec<(String, String)>,
+    station: Option<(String, String)>,
+    /// No HEOS account on the speaker.
+    pub signed_out: bool,
+    /// The speaker has no internet and never answers what needs it.
+    pub offline: bool,
+    /// Plays favorites only by their place in the list.
+    pub only_presets: bool,
     /// Refuses to control the CD through HEOS, as a real one might.
     pub refuses_cd: bool,
     /// None in standby. Until this time it is still starting.
@@ -33,6 +47,7 @@ pub fn serve(listener: TcpListener) -> Arc<Mutex<Fake>> {
         mute: "off".into(),
         input: "inputs/analog_in_1".into(),
         awake: Some(Instant::now()),
+        favorites: FOUND[..3].iter().map(|(id, name)| (id.to_string(), name.to_string())).collect(),
         ..Fake::default()
     }));
     let shared = fake.clone();
@@ -62,6 +77,16 @@ impl Fake {
     /// Like the real one: in standby and while starting, it reports 0 and muted.
     fn sound(&self) -> (&str, &str) {
         if self.awake.is_some_and(|at| Instant::now() >= at) { (&self.volume, &self.mute) } else { ("0", "on") }
+    }
+
+    fn tune(&mut self, station: Option<(String, String)>) {
+        self.station = station;
+        self.playing = self.station.is_some();
+        self.event("player_now_playing_changed");
+        self.state_event("stop");
+        if self.playing {
+            self.state_event("play");
+        }
     }
 
     fn event(&mut self, name: &str) {
@@ -136,6 +161,20 @@ impl Fake {
         }
         let (command, query) = line.trim_start_matches("heos://").split_once('?').unwrap_or((line.trim_start_matches("heos://"), ""));
         let value = query.rsplit('=').next().unwrap_or_default().to_owned();
+        let get = |key: &str| query.split('&').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('=')).unwrap_or_default().to_owned();
+        let refuse = |writer: &mut TcpStream, text: &str| drop(write!(writer, "{}\r\n", json!({"heos": {"command": command, "result": "fail", "message": text}})));
+        let online = matches!(command, "browse/play_stream" | "browse/play_preset" | "browse/search" | "browse/get_search_criteria" | "browse/set_service_option");
+        if online || query == "sid=1028" {
+            if self.offline {
+                return;
+            }
+            if self.signed_out && (query.contains("sid=1028") || query.contains("option=")) {
+                return refuse(writer, "eid=8&text=User not logged in");
+            }
+        }
+        let list = |items: &mut dyn Iterator<Item = (&str, &str)>| -> Value {
+            items.map(|(id, name)| json!({"container": "no", "playable": "yes", "type": "station", "mid": id, "name": name, "image_url": ""})).collect()
+        };
         let mut reply = |message: &str, payload: Value| {
             let _ = write!(writer, "{}\r\n", json!({"heos": {"command": command, "result": "success", "message": message}, "payload": payload}));
         };
@@ -146,13 +185,46 @@ impl Fake {
             "player/get_play_state" => reply(&format!("pid=-5&state={}", match self.claims_stop {
                 Some(until) if Instant::now() < until => "stop",
                 _ if self.playing => "play",
+                _ if self.station.is_some() => "stop",
                 _ => "pause",
             }), Value::Null),
             "player/get_players" => reply("", json!([{"name": "Fake Room", "pid": -5, "ip": "127.0.0.1"}])),
             "player/get_volume" => reply(&format!("pid=-5&level={}", self.sound().0), Value::Null),
             "player/get_mute" => reply(&format!("pid=-5&state={}", self.sound().1), Value::Null),
+            "browse/browse" if query == "sid=1028" => {
+                reply("command under process&sid=1028", Value::Null);
+                reply("sid=1028&returned=3&count=3", list(&mut self.favorites.iter().map(|(id, name)| (id.as_str(), name.as_str()))));
+            }
+            "browse/get_search_criteria" => reply(query, json!([{"name": "Artist", "scid": "1"}, {"name": "Station", "scid": "3"}])),
+            "browse/search" => {
+                let wanted = get("search").to_lowercase();
+                reply(query, list(&mut FOUND.iter().copied().filter(|(_, name)| get("scid") == "3" && name.to_lowercase().contains(&wanted))));
+            }
+            "browse/set_service_option" => {
+                match get("option").as_str() {
+                    "19" => self.favorites.push((get("mid"), get("name"))),
+                    _ => self.favorites.retain(|(id, _)| *id != get("mid")),
+                }
+                reply(query, Value::Null);
+            }
+            "browse/play_stream" if self.only_presets => refuse(writer, "eid=2&text=ID not valid"),
+            "browse/play_stream" | "browse/play_preset" => {
+                let place = get("preset").parse::<usize>().ok();
+                let station = self.favorites.iter().enumerate().find(|(index, (id, _))| place.map_or(*id == get("mid"), |place| index + 1 == place));
+                let Some((_, station)) = station else { return refuse(writer, "eid=2&text=ID not valid") };
+                let station = station.clone();
+                reply(query, Value::Null);
+                self.tune(Some(station));
+            }
+            "player/get_now_playing_media" if self.station.is_some() => {
+                let (id, name) = self.station.clone().unwrap();
+                // The real one may use another id here than in the list.
+                reply("pid=-5", json!({"type": "station", "song": "A song", "station": name, "album_id": id, "mid": format!("http://stream/{id}"), "sid": 3}));
+            }
             "player/get_now_playing_media" => reply("pid=-5", json!({
                 "mid": if self.input == "inputs/cd" && self.playing { "cd/cdda" } else { &self.input },
+                "type": "station",
+                "station": "Fake Room - Input",
                 "song": if self.input == "inputs/cd" { format!("Titel {}", self.track + 1) } else { "Fake Room - Input".into() },
             })),
             "browse/browse" => {
@@ -171,7 +243,7 @@ impl Fake {
                     "player/play_previous" => return self.skip(-1),
                     "player/set_volume" => { self.volume = value; "player_volume_changed" }
                     "player/set_mute" => { self.mute = value; "player_volume_changed" }
-                    "browse/play_input" => { self.input = value; "player_now_playing_changed" }
+                    "browse/play_input" => { self.station = None; self.input = value; "player_now_playing_changed" }
                     _ => return,
                 };
                 self.event(event);

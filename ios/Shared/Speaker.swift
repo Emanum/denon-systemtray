@@ -16,10 +16,14 @@ struct SpeakerState: Codable {
     let inputs: [Input]
     let input: String?
     let limit: Int
-    /// Whether the CD plays; nil if the input is not CD.
-    let cd: Bool?
-    /// What the CD plays, e.g. "Titel 1".
+    /// Whether the CD or the radio plays; nil if neither is on.
+    let playing: Bool?
+    /// What the CD plays, e.g. "Titel 1", or the name of the radio station.
     let title: String?
+    /// The id of the radio station that is on.
+    let station: String?
+    /// The HEOS favorites; nil if the speaker was not asked, or has no HEOS account.
+    var stations: [Input]?
 
     var standby: Bool { power == false }
 
@@ -30,7 +34,7 @@ struct SpeakerState: Codable {
             Input(id: "inputs/optical_in_1", name: "Optical 1"), Input(id: "inputs/optical_in_2", name: "Optical 2"),
             Input(id: "inputs/analog_in_1", name: "Analog"),
         ],
-        input: "inputs/optical_in_1", limit: 60, cd: nil, title: nil)
+        input: "inputs/optical_in_1", limit: 60, playing: nil, title: nil, station: nil, stations: [Input(id: "s1", name: "Radio")])
 }
 
 /// Runs the Rust code (core/src/heos.rs) through its C interface.
@@ -38,6 +42,29 @@ enum Speaker {
     private static let saved = "speaker"
 
     private static let latest = "latest"
+    private static let stations = "stations"
+    private static let lastStation = "station"
+
+    /// The station the radio starts with: the last one if it is still a favorite, else the first.
+    static func firstStation(of state: SpeakerState) -> SpeakerState.Input? {
+        let last = UserDefaults.standard.string(forKey: lastStation)
+        return state.stations?.first { $0.id == last } ?? state.stations?.first
+    }
+
+    /// Asking for the favorites takes time, so most taps do not, and get the remembered ones.
+    private static func withStations(_ state: SpeakerState) -> SpeakerState {
+        var state = state
+        let store = UserDefaults.standard
+        if let stations = state.stations {
+            store.set(try? JSONEncoder().encode(stations), forKey: self.stations)
+            if let station = state.station, stations.contains(where: { $0.id == station }) {
+                store.set(station, forKey: lastStation)
+            }
+        } else if let data = store.data(forKey: self.stations) {
+            state.stations = try? JSONDecoder().decode([SpeakerState.Input].self, from: data)
+        }
+        return state
+    }
 
     private struct Latest: Codable {
         let state: SpeakerState
@@ -86,7 +113,8 @@ enum Speaker {
             DispatchQueue.global(qos: .userInitiated).async {
                 let reply = denon_run(address, UInt8(clamping: limit), command)
                 defer { denon_free(reply) }
-                done.resume(returning: try? JSONDecoder().decode(SpeakerState.self, from: Data(String(cString: reply).utf8)))
+                let state = try? JSONDecoder().decode(SpeakerState.self, from: Data(String(cString: reply).utf8))
+                done.resume(returning: state.map(withStations))
             }
         }
     }

@@ -53,6 +53,7 @@ fn parse_command(text: &str) -> Option<Command> {
         "mute" => Command::Mute(switch()?),
         "volume" => Command::Volume(value.parse().ok()?),
         "input" => Command::Input(value.to_owned()),
+        "station" => Command::Station(value.to_owned()),
         "cd" => match value {
             "play" => Command::Play(true),
             "pause" => Command::Play(false),
@@ -66,9 +67,13 @@ fn parse_command(text: &str) -> Option<Command> {
 
 fn to_json(state: &State) -> Value {
     let inputs: Vec<_> = state.inputs.iter().map(|input| json!({"id": input.id, "name": input.name})).collect();
+    let stations = state.stations.as_ref().map(|stations| {
+        stations.iter().map(|station| json!({"id": station.id, "name": station.name})).collect::<Vec<_>>()
+    });
     json!({
         "name": state.name, "power": state.power, "volume": state.volume, "muted": state.muted,
         "inputs": inputs, "input": state.current_input, "limit": state.limit,
-        "cd": state.on_cd().then_some(state.playing), "title": state.title,
+        "playing": state.now_playing().map(|_| state.playing), "title": state.now_playing(),
+        "station": state.station.as_ref().filter(|_| state.ready()).map(|station| &station.id), "stations": stations,
     })
 }

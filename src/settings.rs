@@ -13,12 +13,14 @@ pub struct Settings {
     /// Only for the free window.
     pub on_top: bool,
     pub speaker: Option<SocketAddr>,
+    /// The id of the last radio station.
+    pub station: Option<String>,
     pub position: Option<(f32, f32)>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { limit: 60, floating: false, on_top: true, speaker: None, position: None }
+        Self { limit: 60, floating: false, on_top: true, speaker: None, station: None, position: None }
     }
 }
 
@@ -39,6 +41,7 @@ impl Settings {
             floating: value["floating"].as_bool().unwrap_or(default.floating),
             on_top: value["on_top"].as_bool().unwrap_or(default.on_top),
             speaker: value["speaker"].as_str().and_then(|text| text.parse().ok()),
+            station: value["station"].as_str().map(str::to_owned),
             position: value["x"].as_f64().zip(value["y"].as_f64()).map(|(x, y)| (x as f32, y as f32)),
         }
     }
@@ -49,6 +52,7 @@ impl Settings {
             "floating": self.floating,
             "on_top": self.on_top,
             "speaker": self.speaker.map(|address| address.to_string()),
+            "station": self.station,
             "x": self.position.map(|position| position.0),
             "y": self.position.map(|position| position.1),
         })

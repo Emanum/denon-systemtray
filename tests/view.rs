@@ -1,5 +1,5 @@
 use denon_widget::{
-    heos::{Command, Input, State},
+    heos::{Command, Input, State, Station},
     view::{Model, WIDTH, Widget, bind_keys, height},
 };
 use gpui::{AppContext, Entity, Global, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
@@ -23,10 +23,10 @@ fn open(connected: bool, cx: &mut TestAppContext) -> (Entity<Model>, Sent, &mut 
             muted: false,
             inputs: inputs.map(|id| Input { id: format!("inputs/{id}"), name: id.into() }).into(),
             current_input: None,
-            playing: false,
-            title: None,
             limit: 40,
+            ..State::default()
         },
+        last_station: Some("s2".into()),
         send: Box::new(move |command| log.borrow_mut().push(command)),
         open_settings: |cx| cx.set_global(SettingsOpened),
     });
@@ -171,4 +171,39 @@ fn the_cd_row_shows_only_for_cd(cx: &mut TestAppContext) {
     set("inputs/optical_in_1", true, cx);
     assert!(cx.debug_bounds("play").is_none());
     assert_eq!(tall(cx), small);
+}
+
+#[gpui::test]
+fn the_radio_starts_with_the_last_station_and_shows_its_row(cx: &mut TestAppContext) {
+    let (model, sent, cx) = open(true, cx);
+    let station = |id: &str| Station { id: id.into(), name: format!("Station {id}") };
+    model.update(cx, |model, _| model.state.stations = Some(vec![station("s1"), station("s2")]));
+    click("radio", cx);
+    assert_eq!(*sent.borrow(), [Command::Station("s2".into())]);
+    let gear = cx.debug_bounds("settings").unwrap();
+    assert!(cx.debug_bounds("radio").unwrap().right() <= gear.left());
+
+    model.update(cx, |model, cx| {
+        (model.state.station, model.state.playing) = (Some(station("s2")), true);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let size = cx.update(|window, _| window.bounds().size);
+    cx.simulate_resize(size);
+    cx.run_until_parked();
+    for id in ["next", "play", "radio"] {
+        click(id, cx); // the radio is on already, so its button does nothing
+    }
+    assert_eq!(sent.borrow()[1..], [Command::Skip { next: true }, Command::Play(false)]);
+}
+
+#[gpui::test]
+fn without_stations_the_radio_opens_the_settings(cx: &mut TestAppContext) {
+    for stations in [None, Some(Vec::new())] {
+        let (model, sent, cx) = open(true, cx);
+        model.update(cx, |model, _| model.state.stations = stations);
+        click("radio", cx);
+        assert!(sent.borrow().is_empty());
+        assert!(cx.update(|_, cx| cx.has_global::<SettingsOpened>()));
+    }
 }

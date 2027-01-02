@@ -2,7 +2,7 @@
 mod fake_speaker;
 
 use denon_widget::{
-    heos::{Command, Input, Speaker, State, Target, Update},
+    heos::{Command, Input, Speaker, State, Station, Target, Update},
     settings::Settings,
 };
 use fake_speaker::Fake;
@@ -249,6 +249,127 @@ fn follows_the_title_of_the_cd() {
     assert_eq!(setup.until(|state| state.muted).title, None);
 }
 
+fn names(stations: &[Station]) -> Vec<&str> {
+    stations.iter().map(|station| station.name.as_str()).collect()
+}
+
+fn skips_through_the_stations(only_presets: bool) {
+    let setup = Setup::new(40);
+    setup.fake.lock().unwrap().only_presets = only_presets;
+    let state = setup.until(|state| state.stations.is_some());
+    assert_eq!(names(state.stations.as_deref().unwrap()), ["Radio One", "Rock & Pop FM", "Jazz Night"]);
+    assert_eq!(state.now_playing(), None);
+    let id = state.first_station(Some("s2")).unwrap().id.clone();
+    setup.speaker.send(Command::Station(id));
+    let state = setup.until(State::on_radio);
+    assert_eq!((state.now_playing(), state.current_input.clone(), state.playing), (Some("Rock & Pop FM"), None, true));
+    for (next, name) in [(true, "Jazz Night"), (true, "Radio One"), (false, "Jazz Night")] {
+        setup.speaker.send(Command::Skip { next });
+        setup.until(|state| state.now_playing() == Some(name));
+    }
+    setup.speaker.send(Command::Play(false));
+    assert!(setup.until(|state| !state.playing).on_radio());
+    setup.speaker.send(Command::Play(true));
+    setup.until(|state| state.playing);
+    setup.speaker.send(Command::Input("inputs/tuner".into()));
+    setup.speaker.send(Command::Mute(true));
+    assert_eq!(setup.until(|state| state.muted).station, None);
+    assert!(setup.volumes().is_empty());
+}
+
+#[test]
+fn skips_through_the_favorite_stations() {
+    skips_through_the_stations(false);
+}
+
+#[test]
+fn skips_through_the_favorite_stations_by_place() {
+    skips_through_the_stations(true);
+}
+
+#[test]
+fn finds_adds_and_removes_stations() {
+    let setup = Setup::new(40);
+    setup.speaker.send(Command::FindStations("news".into()));
+    let found = setup.until(|state| !state.searching && !state.found.is_empty()).found;
+    assert_eq!(names(&found), ["News 24"]);
+    setup.speaker.send(Command::AddStation(found[0].clone()));
+    setup.until(|state| state.stations.as_ref().is_some_and(|stations| stations.len() == 4));
+    setup.speaker.send(Command::RemoveStation("s2".into()));
+    let state = setup.until(|state| state.stations.as_ref().is_some_and(|stations| stations.len() == 3));
+    assert_eq!(names(state.stations.as_deref().unwrap()), ["Radio One", "Jazz Night", "News 24"]);
+
+    setup.speaker.send(Command::FindStations("k & p\r\nheos://player/set_volume?pid=-5".into()));
+    assert!(setup.until(|state| state.notice.is_some()).found.is_empty());
+    setup.speaker.send(Command::FindStations("k & p".into()));
+    setup.until(|state| !state.searching && state.found.len() == 1);
+    // Special characters survive being saved.
+    setup.speaker.send(Command::AddStation(Station { id: "s2".into(), name: "Rock & Pop FM".into() }));
+    setup.until(|state| state.stations.as_ref().is_some_and(|stations| names(stations).contains(&"Rock & Pop FM")));
+    // What was typed cannot become a command of its own.
+    assert!(!setup.fake.lock().unwrap().log.iter().any(|line| line.starts_with("heos://player/set_volume")));
+}
+
+#[test]
+fn everything_else_works_without_a_heos_account() {
+    let setup = Setup::new(40);
+    setup.fake.lock().unwrap().signed_out = true;
+    setup.speaker.send(Command::ReadStations);
+    let state = setup.until(|state| state.notice.is_some());
+    assert!(state.stations.is_none() && state.first_station(None).is_none());
+    setup.speaker.send(Command::Station("s1".into()));
+    setup.speaker.send(Command::AddStation(Station { id: "s1".into(), name: "Radio One".into() }));
+    let notice = setup.until(|state| state.notice.is_some()).notice.unwrap();
+    assert!(notice.contains("Sign in"), "{notice}");
+    setup.speaker.send(Command::Volume(25));
+    assert!(setup.until(|state| state.volume == 25).connected);
+    setup.speaker.send(Command::Input("inputs/cd".into()));
+    setup.until(State::on_cd);
+    // Also for the iPhone.
+    let run = |command: &str| denon_ios::run(&setup.address.to_string(), 40, command).unwrap();
+    assert!(run("")["stations"].is_null());
+    assert!(run("station:s1")["station"].is_null());
+    assert_eq!(run("volume:30")["volume"], 30);
+}
+
+#[test]
+fn a_speaker_without_internet_stays_connected() {
+    let setup = Setup::new(40);
+    setup.until(|state| state.stations.is_some());
+    setup.fake.lock().unwrap().offline = true;
+    setup.speaker.send(Command::FindStations("news".into()));
+    setup.speaker.send(Command::Volume(25));
+    setup.until(|state| state.searching);
+    while let Ok(update) = setup.updates.recv_timeout(Duration::from_secs(8)) {
+        let Update::State(state) = update else { continue };
+        assert!(state.connected);
+        if state.volume == 25 {
+            assert!(state.notice.unwrap().contains("in time"));
+            return;
+        }
+    }
+    panic!("the volume was never set");
+}
+
+#[test]
+fn the_ios_interface_plays_the_radio() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let _fake = fake_speaker::serve(listener);
+    let run = |command: &str| denon_ios::run(&address, 40, command).unwrap();
+    let state = run("");
+    assert_eq!((state["stations"].as_array().unwrap().len(), &state["stations"][1]["name"]), (3, &"Rock & Pop FM".into()));
+    assert!(state["playing"].is_null());
+    let state = run("station:s3");
+    assert_eq!((&state["title"], &state["station"], &state["playing"], &state["input"]), (&"Jazz Night".into(), &"s3".into(), &true.into(), &serde_json::Value::Null));
+    assert_eq!(run("cd:next")["title"], "Radio One");
+    assert_eq!(run("cd:previous")["title"], "Jazz Night");
+    assert_eq!(run("cd:pause")["playing"], false);
+    assert_eq!(run("cd:play")["playing"], true);
+    assert_eq!(run("")["station"], "s3");
+    assert!(run("input:inputs/tuner")["station"].is_null());
+}
+
 #[test]
 fn a_false_stop_between_tracks_is_ignored_but_a_real_one_counts() {
     let setup = Setup::new(40);
@@ -294,34 +415,34 @@ fn the_ios_interface_controls_the_cd() {
     let address = listener.local_addr().unwrap().to_string();
     let fake = fake_speaker::serve(listener);
     let run = |command: &str| denon_ios::run(&address, 40, command).unwrap();
-    assert!(run("")["cd"].is_null());
+    assert!(run("")["playing"].is_null());
     run("cd:next");
     assert_eq!(fake.lock().unwrap().track, 0, "only works on the CD");
 
     // The disc is still loading, but will play.
     let state = run("input:inputs/cd");
-    assert_eq!((&state["input"], &state["cd"]), (&"inputs/cd".into(), &true.into()));
-    assert_eq!(run("cd:play")["cd"], true);
+    assert_eq!((&state["input"], &state["playing"]), (&"inputs/cd".into(), &true.into()));
+    assert_eq!(run("cd:play")["playing"], true);
     assert_eq!(run("")["input"], "inputs/cd");
-    assert_eq!(run("cd:pause")["cd"], false);
-    assert_eq!(run("")["cd"], false);
+    assert_eq!(run("cd:pause")["playing"], false);
+    assert_eq!(run("")["playing"], false);
     run("cd:play");
     fake.lock().unwrap().claims_stop = Some(Instant::now() + Duration::from_millis(800));
     let state = run("cd:next");
-    assert_eq!((&state["cd"], &state["title"]), (&true.into(), &"Titel 2".into()));
+    assert_eq!((&state["playing"], &state["title"]), (&true.into(), &"Titel 2".into()));
     assert_eq!(fake.lock().unwrap().track, 1);
     assert_eq!(run("cd:previous")["title"], "Titel 1");
     assert_eq!(fake.lock().unwrap().track, 0);
     fake.lock().unwrap().claims_stop = Some(Instant::now() + Duration::from_secs(60));
-    assert_eq!(run("")["cd"], false, "a disc that stays stopped is stopped");
+    assert_eq!(run("")["playing"], false, "a disc that stays stopped is stopped");
     assert!(run("input:inputs/tuner")["title"].is_null());
-    assert!(run("")["cd"].is_null());
+    assert!(run("")["playing"].is_null());
     assert!(denon_ios::run(&address, 40, "cd:eject").is_err());
 }
 
 #[test]
 fn settings_survive_a_round_trip_and_garbage() {
-    let settings = Settings { limit: 30, floating: true, on_top: false, speaker: "10.0.0.2:1255".parse().ok(), position: Some((5.0, 6.0)) };
+    let settings = Settings { limit: 30, floating: true, on_top: false, speaker: "10.0.0.2:1255".parse().ok(), station: Some("s1".into()), position: Some((5.0, 6.0)) };
     assert_eq!(Settings::parse(&settings.to_json()), settings);
     assert_eq!(Settings::parse("nonsense"), Settings::default());
     assert_eq!(Settings::parse(r#"{"limit": 100}"#).limit, 100);
