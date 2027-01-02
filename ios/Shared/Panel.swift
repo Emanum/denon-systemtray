@@ -165,15 +165,26 @@ struct Panel: View {
         // Smaller while the CD row needs room.
         let size: CGFloat = state.playing == nil ? 34 : 24
         return HStack(alignment: .top, spacing: 0) {
-            ForEach(state.inputs.prefix(5), id: \.self) { input in
-                tile(input.name, icon(input.id), "input:\(input.id)", selected: input.id == state.input, size, state)
+            let inputs = state.inputs.prefix(5)
+            ForEach(inputs, id: \.self) { input in
+                if input.id == "inputs/tuner" {
+                    radio(size, state)
+                } else {
+                    tile(input.name, icon(input.id), "input:\(input.id)", selected: input.id == state.input, size, state)
+                }
             }
-            if let station = Speaker.firstStation(of: state) {
-                let on = state.station != nil
-                tile("Radio", "radio", on ? "cd:play" : "station:\(station.id)", selected: on, size, state)
+            if !inputs.contains(where: { $0.id == "inputs/tuner" }) {
+                radio(size, state)
             }
         }
         .buttonStyle(.plain)
+    }
+
+    /// Internet radio, in the place of the tuner. Without known stations it asks the speaker for them.
+    private func radio(_ size: CGFloat, _ state: SpeakerState) -> some View {
+        let on = state.station != nil
+        let start = Speaker.firstStation(of: state).map { "station:\($0.id)" } ?? ""
+        return tile("Radio", "radio", on ? "cd:play" : start, selected: on, size, state)
     }
 
     private func tile(_ name: String, _ symbol: String, _ command: String, selected: Bool, _ size: CGFloat, _ state: SpeakerState) -> some View {
@@ -199,7 +210,6 @@ struct Panel: View {
     private func icon(_ id: String) -> String {
         let name = id.replacingOccurrences(of: "inputs/", with: "")
         if name == "cd" { return "opticaldisc" }
-        if name == "tuner" { return "antenna.radiowaves.left.and.right" }
         if name.hasPrefix("optical") { return "dot.square" }
         if name.hasPrefix("analog") || name.hasPrefix("aux") { return "cable.connector" }
         return "arrow.right.to.line"

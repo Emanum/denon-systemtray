@@ -21,7 +21,7 @@ GitHub builds both apps on every push: open the latest run under
 - The speaker is found automatically; its address is remembered.
 - Click the menu bar / tray icon to open the panel; click anywhere else or press Escape to close it.
 - When the input is CD, a row with the current title, previous track, play/pause and next track appears below the inputs.
-- Radio plays internet stations. The same row then skips through your stations; search, add and remove them in the settings.
+- Radio has the place of the tuner and plays internet stations. The same row then skips through your stations; search, add and remove them in the settings.
   They are your HEOS favorites, so the speaker needs to be signed in to a HEOS account (in the HEOS app). Without one, everything else works.
 - The settings (in the panel, or right-click the icon) hold the maximum volume and the option to use a
   floating window instead of the panel.

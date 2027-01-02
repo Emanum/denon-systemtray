@@ -180,8 +180,10 @@ fn the_radio_starts_with_the_last_station_and_shows_its_row(cx: &mut TestAppCont
     model.update(cx, |model, _| model.state.stations = Some(vec![station("s1"), station("s2")]));
     click("radio", cx);
     assert_eq!(*sent.borrow(), [Command::Station("s2".into())]);
-    let gear = cx.debug_bounds("settings").unwrap();
-    assert!(cx.debug_bounds("radio").unwrap().right() <= gear.left());
+    // It has the place of the tuner.
+    assert!(cx.debug_bounds("inputs/tuner").is_none());
+    let (cd, radio, optical) = (cx.debug_bounds("inputs/cd").unwrap(), cx.debug_bounds("radio").unwrap(), cx.debug_bounds("inputs/optical_in_1").unwrap());
+    assert!(cd.right() < radio.left() && radio.right() < optical.left() && cd.top() == radio.top());
 
     model.update(cx, |model, cx| {
         (model.state.station, model.state.playing) = (Some(station("s2")), true);
@@ -206,4 +208,15 @@ fn without_stations_the_radio_opens_the_settings(cx: &mut TestAppContext) {
         assert!(sent.borrow().is_empty());
         assert!(cx.update(|_, cx| cx.has_global::<SettingsOpened>()));
     }
+}
+
+#[gpui::test]
+fn speakers_without_a_tuner_have_the_radio_too(cx: &mut TestAppContext) {
+    let (model, _, cx) = open(true, cx);
+    model.update(cx, |model, cx| {
+        model.state.inputs.retain(|input| input.id != "inputs/tuner");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("radio").unwrap().left() > cx.debug_bounds("inputs/analog_in_1").unwrap().right());
 }

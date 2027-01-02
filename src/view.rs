@@ -1,6 +1,6 @@
 //! What the widget looks like, styled after Control Center.
 use crate::{
-    heos::{Command, State},
+    heos::{Command, Input, State},
     slider::{Drag, HasSlider, Look, slider},
 };
 use gpui::{
@@ -13,6 +13,7 @@ const PADDING: f32 = 10.;
 const GAP: f32 = 10.;
 const INPUTS_PER_ROW: usize = 5;
 const INPUT_ROW: f32 = 58.;
+const RADIO: &str = "radio";
 const CD_ROW: f32 = 48.;
 /// Opacity of what cannot be used in standby.
 const OFF: f32 = 0.4;
@@ -30,12 +31,24 @@ pub fn bind_keys(cx: &mut App) {
 
 /// The window height needed for this state.
 pub fn height(state: &State) -> f32 {
-    base_height(state.inputs.len()) + if state.now_playing().is_some() { GAP + CD_ROW } else { 0. }
+    base_height(tiles(state).len()) + if state.now_playing().is_some() { GAP + CD_ROW } else { 0. }
 }
 
 /// The most it can become without being opened again.
 pub fn max_height(state: &State) -> f32 {
-    base_height(state.inputs.len()) + GAP + CD_ROW
+    base_height(tiles(state).len()) + GAP + CD_ROW
+}
+
+/// The inputs, with internet radio in the place of the tuner.
+fn tiles(state: &State) -> Vec<Input> {
+    let radio = Input { id: RADIO.into(), name: "Radio".into() };
+    let mut tiles = state.inputs.clone();
+    match tiles.iter().position(|input| input.id == "inputs/tuner") {
+        Some(tuner) => tiles[tuner] = radio,
+        None if tiles.is_empty() => {} // not connected yet
+        None => tiles.push(radio),
+    }
+    tiles
 }
 
 fn base_height(inputs: usize) -> f32 {
@@ -114,7 +127,7 @@ pub(crate) use icon;
 fn input_icon(id: &str) -> Svg {
     match id.trim_start_matches("inputs/") {
         "cd" => icon!("cd"),
-        "tuner" => icon!("tuner"),
+        RADIO => icon!("radio"),
         id if id.starts_with("optical") => icon!("optical"),
         id if id.starts_with("analog") || id.starts_with("aux") => icon!("analog"),
         _ => icon!("input"),
@@ -250,16 +263,16 @@ impl Widget {
     }
 
     fn inputs(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let radio = state.connected.then(|| self.radio(state, theme, cx));
-        let rows = state.inputs.chunks(INPUTS_PER_ROW).map(|row| {
+        let tiles = tiles(state);
+        let rows = tiles.chunks(INPUTS_PER_ROW).map(|row| {
             let tiles = row.iter().map(|input| {
-                let selected = state.ready() && state.current_input.as_ref() == Some(&input.id);
+                let selected = if input.id == RADIO { state.on_radio() } else { state.ready() && state.current_input.as_ref() == Some(&input.id) };
                 let id = input.id.clone();
                 let circle = round(id.clone().into(), 40., if selected { theme.on } else { theme.track }, state.ready(), theme)
                     .aria_label(input.name.clone())
                     .aria_toggled(if selected { Toggled::True } else { Toggled::False })
                     .when(selected, |circle| circle.hover(|style| style.opacity(0.9)))
-                    .on_click(cx.listener(move |widget, _, _, cx| widget.send(Command::Input(id.clone()), cx)))
+                    .on_click(cx.listener(move |widget, _, _, cx| if id == RADIO { widget.play_radio(cx) } else { widget.send(Command::Input(id.clone()), cx) }))
                     .child(input_icon(&input.id).size(px(21.)).text_color(if selected { theme.on_icon } else { theme.text }));
                 div()
                     .w(px(50.))
@@ -291,8 +304,6 @@ impl Widget {
                     .h(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Input")
-                    .child(div().flex_1())
-                    .children(radio)
                     .child(
                         round("settings".into(), 26., rgba(0x00000000), true, theme)
                             .border_color(rgba(0x00000000))
@@ -305,39 +316,22 @@ impl Widget {
             .children(rows)
     }
 
-    fn radio(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let on = state.on_radio();
-        let color = if on { theme.on_icon } else { theme.text };
-        round("radio".into(), 26., if on { theme.on } else { theme.track }, state.ready(), theme)
-            .w_auto()
-            .gap_1()
-            .pl(px(7.))
-            .pr(px(10.))
-            .mr_1()
-            .when(state.standby(), |button| button.opacity(OFF))
-            .text_size(px(11.))
-            .text_color(color)
-            .aria_label("Radio")
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .on_click(cx.listener(|widget, _, _, cx| {
-                let model = widget.model.read(cx);
-                let state = &model.state;
-                if !state.ready() {
-                    return;
-                }
-                if state.on_radio() {
-                    if !state.playing {
-                        widget.send(Command::Play(true), cx);
-                    }
-                } else if let Some(station) = state.first_station(model.last_station.as_deref()) {
-                    let id = station.id.clone();
-                    widget.send(Command::Station(id), cx);
-                } else {
-                    (model.open_settings)(cx); // to choose stations
-                }
-            }))
-            .child(icon!("radio").size(px(16.)).text_color(color))
-            .child("Radio")
+    /// Goes on with the radio, or starts it.
+    fn play_radio(&self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let state = &model.state;
+        if !state.ready() {
+            return;
+        }
+        if state.on_radio() {
+            if !state.playing {
+                self.send(Command::Play(true), cx);
+            }
+        } else if let Some(station) = state.first_station(model.last_station.as_deref()) {
+            self.send(Command::Station(station.id.clone()), cx);
+        } else {
+            (model.open_settings)(cx); // to choose stations
+        }
     }
 
     /// The title or station, then previous, play or pause, next.
