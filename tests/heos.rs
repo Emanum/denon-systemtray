@@ -352,6 +352,63 @@ fn a_speaker_without_internet_stays_connected() {
     panic!("the volume was never set");
 }
 
+/// How AirPlay might show up, and what should be shown for it. HEOS does not document it.
+const AIRPLAY: [(&str, &str, bool); 5] = [
+    (r#"{"type": "station", "station": "AirPlay", "song": "Song {}", "artist": "Rock %26 Co", "mid": "", "sid": 1024}"#, "Song 1 – Rock & Co", true),
+    (r#"{"type": "song", "song": "Song {}", "artist": "", "album": "Album", "mid": "airplay/1", "sid": 13}"#, "Song 1", true),
+    (r#"{"type": "song", "song": "Song {}", "artist": "Artist"}"#, "Song 1 – Artist", false),
+    (r#"{"type": "station", "station": "Air Play", "song": null}"#, "AirPlay", true),
+    (r#"{"type": "station", "song": "AirPlay", "mid": "x{}"}"#, "AirPlay", true),
+];
+
+#[test]
+fn airplay_shows_its_title_and_can_be_controlled() {
+    for refuses in [false, true] {
+        let setup = Setup::new(40);
+        setup.fake.lock().unwrap().refuses_cd = refuses;
+        for (media, title, airplay) in AIRPLAY {
+            setup.fake.lock().unwrap().airplay(Some(media));
+            let state = setup.until(|state| state.now_playing() == Some(title) && state.playing);
+            assert_eq!((state.on_airplay(), state.on_radio(), state.on_cd(), state.current_input), (airplay, false, false, None));
+            setup.fake.lock().unwrap().airplay(None);
+            setup.until(|state| !state.on_stream());
+        }
+        setup.fake.lock().unwrap().airplay(Some(AIRPLAY[0].0));
+        setup.until(|state| state.on_airplay() && state.playing);
+        setup.speaker.send(Command::Play(false));
+        setup.until(|state| state.on_airplay() && !state.playing);
+        setup.speaker.send(Command::Play(true));
+        setup.until(|state| state.playing);
+        setup.speaker.send(Command::Skip { next: true });
+        setup.until(|state| state.now_playing() == Some("Song 2 – Rock & Co"));
+        setup.speaker.send(Command::Skip { next: false });
+        setup.until(|state| state.now_playing() == Some("Song 1 – Rock & Co"));
+        setup.speaker.send(Command::Input("inputs/cd".into()));
+        assert_eq!(setup.until(State::on_cd).stream, None);
+        assert!(setup.volumes().is_empty());
+    }
+}
+
+#[test]
+fn the_ios_interface_controls_airplay() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let fake = fake_speaker::serve(listener);
+    let run = |command: &str| denon_ios::run(&address, 40, command).unwrap();
+    assert_eq!(run("")["airplay"], false);
+    for refuses in [false, true] {
+        fake.lock().unwrap().refuses_cd = refuses;
+        fake.lock().unwrap().airplay(Some(AIRPLAY[0].0));
+        let state = run("");
+        assert_eq!((&state["title"], &state["airplay"], &state["playing"]), (&"Song 1 – Rock & Co".into(), &true.into(), &true.into()));
+        assert!(state["station"].is_null() && state["input"].is_null());
+        assert_eq!(run("cd:pause")["playing"], false);
+        assert_eq!(run("cd:play")["playing"], true);
+        assert_eq!(run("cd:next")["title"], "Song 2 – Rock & Co");
+        assert_eq!(run("cd:previous")["title"], "Song 1 – Rock & Co");
+    }
+}
+
 #[test]
 fn the_ios_interface_plays_the_radio() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

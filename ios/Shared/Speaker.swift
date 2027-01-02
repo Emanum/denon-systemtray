@@ -16,10 +16,12 @@ struct SpeakerState: Codable {
     let inputs: [Input]
     let input: String?
     let limit: Int
-    /// Whether the CD or the radio plays; nil if neither is on.
+    /// Whether the CD, the radio or AirPlay plays; nil if none is on.
     let playing: Bool?
-    /// What the CD plays, e.g. "Titel 1", or the name of the radio station.
+    /// What the CD or AirPlay plays, e.g. "Titel 1", or the name of the radio station.
     let title: String?
+    /// Whether the title comes from AirPlay.
+    var airplay: Bool?
     /// The id of the radio station that is on.
     let station: String?
     /// The HEOS favorites; nil if the speaker was not asked, or has no HEOS account.

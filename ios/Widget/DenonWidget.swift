@@ -70,7 +70,7 @@ struct DenonWidget: Widget {
                 .containerBackground(.background, for: .widget)
         }
         .configurationDisplayName("Denon")
-        .description("Power, volume, mute, input, CD and radio.")
+        .description("Power, volume, mute, input, CD, radio and AirPlay.")
         .supportedFamilies([.systemMedium])
     }
 }

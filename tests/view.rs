@@ -1,5 +1,5 @@
 use denon_widget::{
-    heos::{Command, Input, State, Station},
+    heos::{Command, Input, State, Station, Stream},
     view::{Model, WIDTH, Widget, bind_keys, height},
 };
 use gpui::{AppContext, Entity, Global, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
@@ -171,6 +171,26 @@ fn the_cd_row_shows_only_for_cd(cx: &mut TestAppContext) {
     set("inputs/optical_in_1", true, cx);
     assert!(cx.debug_bounds("play").is_none());
     assert_eq!(tall(cx), small);
+}
+
+#[gpui::test]
+fn airplay_has_the_same_row_with_its_icon(cx: &mut TestAppContext) {
+    let (model, sent, cx) = open(true, cx);
+    model.update(cx, |model, cx| {
+        let title = "A very long title that cannot possibly fit next to the buttons".into();
+        (model.state.stream, model.state.current_input, model.state.playing) = (Some(Stream { title, airplay: true }), None, true);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let size = cx.update(|window, _| window.bounds().size);
+    cx.simulate_resize(size);
+    cx.run_until_parked();
+    let (icon, title) = (cx.debug_bounds("airplay").unwrap(), cx.debug_bounds("title").unwrap());
+    assert!(icon.right() < title.left() && title.right() <= cx.debug_bounds("previous").unwrap().left());
+    for id in ["previous", "play", "next"] {
+        click(id, cx);
+    }
+    assert_eq!(*sent.borrow(), [Command::Skip { next: false }, Command::Play(false), Command::Skip { next: true }]);
 }
 
 #[gpui::test]

@@ -78,7 +78,7 @@ fn to_json(state: &State) -> Value {
     json!({
         "name": state.name, "power": state.power, "volume": state.volume, "muted": state.muted,
         "inputs": inputs, "input": state.current_input, "limit": state.limit,
-        "playing": state.now_playing().map(|_| state.playing), "title": state.now_playing(),
+        "playing": state.now_playing().map(|_| state.playing), "title": state.now_playing(), "airplay": state.on_airplay(),
         "station": state.station.as_ref().filter(|_| state.ready()).map(|station| &station.id), "stations": stations,
         "found": found, "notice": state.notice,
     })

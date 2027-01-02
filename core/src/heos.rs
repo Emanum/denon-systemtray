@@ -48,6 +48,14 @@ pub struct Station {
     pub name: String,
 }
 
+/// What another device plays on the speaker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stream {
+    /// "Song – Artist", as far as known.
+    pub title: String,
+    pub airplay: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub connected: bool,
@@ -60,12 +68,14 @@ pub struct State {
     pub inputs: Vec<Input>,
     /// None while streaming.
     pub current_input: Option<String>,
-    /// Only kept up to date for the CD and the radio.
+    /// Only kept up to date for the CD, the radio and streams.
     pub playing: bool,
     /// What the CD plays, as the speaker calls it, e.g. "Titel 1".
     pub title: Option<String>,
     /// The internet radio station that is on.
     pub station: Option<Station>,
+    /// What comes from another device, as with AirPlay.
+    pub stream: Option<Stream>,
     /// The HEOS favorites. None if unknown, as without a HEOS account.
     pub stations: Option<Vec<Station>>,
     /// What the last search found.
@@ -91,11 +101,20 @@ impl State {
         self.ready() && self.station.is_some()
     }
 
-    /// What can be played, paused and skipped, if anything: the name of the station or the title of the CD.
+    pub fn on_stream(&self) -> bool {
+        self.ready() && self.stream.is_some()
+    }
+
+    pub fn on_airplay(&self) -> bool {
+        self.ready() && self.stream.as_ref().is_some_and(|stream| stream.airplay)
+    }
+
+    /// What can be played, paused and skipped, if anything: the name of the station, or the title of the CD or stream.
     pub fn now_playing(&self) -> Option<&str> {
         match &self.station {
             _ if self.on_cd() => Some(self.title.as_deref().unwrap_or("CD")),
             Some(station) if self.ready() => Some(&station.name),
+            _ if self.ready() => self.stream.as_ref().map(|stream| stream.title.as_str()),
             _ => None,
         }
     }
@@ -121,9 +140,9 @@ pub enum Command {
     Step(i8),
     Mute(bool),
     Input(String),
-    /// Play or pause the CD or the radio.
+    /// Play or pause the CD, the radio or a stream.
     Play(bool),
-    /// The next or the previous track of the CD, or favorite station.
+    /// The next or the previous track of the CD or stream, or favorite station.
     Skip { next: bool },
     /// Plays one of the favorites.
     Station(String),
@@ -192,7 +211,7 @@ pub fn once(address: SocketAddr, limit: u8, command: Option<Command>) -> std::re
         let skips = matches!(command, Command::Skip { .. });
         let sets_playing = selects_cd || matches!(command, Command::Play(_) | Command::Station(_)) || skips && worker.state.on_radio();
         let result = worker.execute(command);
-        if skips && worker.state.on_cd() && result.is_ok() {
+        if skips && (worker.state.on_cd() || worker.state.on_stream()) && result.is_ok() {
             worker.await_title()?;
         }
         if selects_cd && result.is_ok() {
@@ -224,6 +243,7 @@ struct Media {
     /// Only of the CD.
     title: Option<String>,
     station: Option<Station>,
+    stream: Option<Stream>,
 }
 
 struct Waking {
@@ -377,11 +397,14 @@ impl Worker {
             self.watch_waking()?;
             if let Some(until) = self.settling {
                 self.settling = Some(until).filter(|until| Instant::now() < *until);
-                let result = self.refresh_playing().and_then(|()| if self.state.on_cd() { self.refresh_title() } else { Ok(()) });
+                let result = self.refresh_playing().and_then(|()| if self.state.on_cd() || self.state.on_stream() { self.refresh_title() } else { Ok(()) });
                 lenient(result)?;
             }
             if let Some(command) = self.waiting.pop_front() {
                 return Ok(Some(command));
+            }
+            if self.input_stale || self.power_stale {
+                continue; // something changed while the above was being read
             }
             let wait = match (&self.waking, self.settling) {
                 (Some(_), _) => WAKING_POLL,
@@ -441,6 +464,7 @@ impl Worker {
                     state.current_input = Some(id);
                     state.title = None;
                     state.station = None;
+                    state.stream = None;
                 });
                 Ok(())
             }
@@ -478,8 +502,19 @@ impl Worker {
                 self.change(|state| state.playing = play);
                 Ok(())
             }
+            Command::Play(play) if self.state.on_stream() => {
+                let (value, denon) = if play { ("play", "NS9A") } else { ("pause", "NS9B") };
+                if self.control_stream("player/set_play_state", &format!("pid={pid}&state={value}"), denon)? {
+                    self.change(|state| state.playing = play);
+                }
+                Ok(())
+            }
+            Command::Skip { next } if self.state.on_stream() => {
+                let (command, denon) = if next { ("player/play_next", "NS9D") } else { ("player/play_previous", "NS9E") };
+                self.control_stream(command, &format!("pid={pid}"), denon).map(drop)
+            }
             Command::Play(_) | Command::Skip { .. } if self.state.current_input.as_deref() != Some(CD) => {
-                Err(Failure::Rejected(format!("{command:?}: neither CD nor radio is on")))
+                Err(Failure::Rejected(format!("{command:?}: nothing is on that can be controlled")))
             }
             Command::Play(play) => {
                 let (value, denon) = if play { ("play", "BDPLAY") } else { ("pause", "BDPAUSE") };
@@ -508,6 +543,7 @@ impl Worker {
             state.current_input = None;
             state.title = None;
             state.station = Some(station);
+            state.stream = None;
             state.playing = true;
         });
         Ok(())
@@ -588,6 +624,19 @@ impl Worker {
             }
             None => Err(Failure::Rejected(format!("{why}; {denon}: no answer"))),
         }
+    }
+
+    /// The same for what another device plays. Returns false if only Denon's protocol took the command:
+    /// it need not answer these, so whether it worked shows in what the speaker reports next.
+    fn control_stream(&mut self, command: &str, query: &str, denon: &str) -> Result<bool> {
+        match self.request(command, query) {
+            Ok(_) => return Ok(true),
+            Err(Failure::Rejected(why)) => eprintln!("{why}; trying {denon}"),
+            Err(gone) => return Err(gone),
+        }
+        self.ask_denon(denon);
+        self.refresh_input()?;
+        Ok(false)
     }
 
     /// Sends one command of Denon's own protocol and returns the line that answers it.
@@ -717,20 +766,23 @@ impl Worker {
     }
 
     fn refresh_input(&mut self) -> Result<()> {
-        let Media { input, title, station } = self.read_media()?;
-        let controlled = input.as_deref() == Some(CD) || station.is_some();
+        let Media { input, title, station, stream } = self.read_media()?;
+        let controlled = input.as_deref() == Some(CD) || station.is_some() || stream.is_some();
         self.change(|state| {
             state.current_input = input;
             state.title = title;
             state.station = station;
+            state.stream = stream;
         });
         if controlled { self.refresh_playing() } else { Ok(()) }
     }
 
     /// Leaves the input alone: just after a switch the speaker still reports the old one.
     fn refresh_title(&mut self) -> Result<()> {
-        let Media { input, title, .. } = self.read_media()?;
-        if input.as_deref() == Some(CD) && self.state.on_cd() {
+        let Media { input, title, stream, .. } = self.read_media()?;
+        if stream.is_some() && self.state.on_stream() {
+            self.change(|state| state.stream = stream);
+        } else if input.as_deref() == Some(CD) && self.state.on_cd() {
             self.change(|state| state.title = title);
         }
         Ok(())
@@ -739,8 +791,9 @@ impl Worker {
     /// After a skip: the speaker needs a moment to name the new track.
     /// Going back to the start of the same track changes nothing, so the wait is short.
     fn await_title(&mut self) -> Result<()> {
-        let (before, deadline) = (self.state.title.clone(), Instant::now() + Duration::from_millis(1500));
-        while self.state.title == before && Instant::now() < deadline {
+        let now = |state: &State| state.now_playing().map(str::to_owned);
+        let (before, deadline) = (now(&self.state), Instant::now() + Duration::from_millis(1500));
+        while now(&self.state) == before && Instant::now() < deadline {
             thread::sleep(WAKING_POLL);
             let result = self.refresh_title();
             lenient(result)?;
@@ -756,8 +809,9 @@ impl Worker {
         let id = if mid.starts_with("cd/") { Some(CD) } else { Some(mid).filter(|id| id.starts_with("inputs/")) };
         // Without a track it may send the name of the input, like "Living Room - CD".
         let title = media["song"].as_str().map(str::trim).filter(|title| id == Some(CD) && !title.is_empty() && !title.ends_with(" - CD"));
+        let stream = if id.is_none() { stream(media) } else { None };
         // Inputs and the CD call themselves stations too.
-        let station = (id.is_none() && media["type"] == "station").then(|| {
+        let station = (id.is_none() && stream.is_none() && media["type"] == "station").then(|| {
             let name = decode(media["station"].as_str().unwrap_or_default());
             let album = media["album_id"].as_str().unwrap_or_default();
             let favorites = self.state.stations.as_deref().unwrap_or_default();
@@ -765,7 +819,7 @@ impl Worker {
             let known = favorites.iter().find(|one| one.id == mid || one.id == album).or_else(|| favorites.iter().find(|one| one.name == name));
             known.cloned().unwrap_or_else(|| Station { id: mid.to_owned(), name: if name.is_empty() { "Radio".into() } else { name } })
         });
-        Ok(Media { input: id.map(str::to_owned), title: title.map(str::to_owned), station })
+        Ok(Media { input: id.map(str::to_owned), title: title.map(str::to_owned), station, stream })
     }
 
     fn refresh_playing(&mut self) -> Result<()> {
@@ -878,7 +932,7 @@ impl Worker {
                 "event/player_state_changed" => {
                     let reported = field(&reply, "state");
                     // Also on play: a disc that just loaded gets its title around then.
-                    if (self.state.on_cd() || self.state.on_radio()) && reported != Some("pause") {
+                    if (self.state.on_cd() || self.state.on_radio() || self.state.on_stream()) && reported != Some("pause") {
                         self.settling = Some(Instant::now() + SETTLING);
                     }
                     self.set_playing(reported, false);
@@ -932,6 +986,23 @@ fn stations(reply: &Value) -> Vec<Station> {
         (item["type"] == "station" && !id.is_empty()).then(|| Station { id: id.to_owned(), name: decode(name).trim().to_owned() })
     };
     items.iter().filter_map(station).collect()
+}
+
+/// HEOS does not document how AirPlay shows up, so this goes by the name wherever it stands.
+/// Anything else with a title that is no radio station counts as a stream too.
+fn stream(media: &Value) -> Option<Stream> {
+    let text = |key: &str| decode(media[key].as_str().unwrap_or_default()).trim().to_owned();
+    let names_airplay = |text: &str| text.to_lowercase().replace([' ', '_', '-'], "").contains("airplay");
+    // A radio station or song may have the word in its title, but hardly as its whole name.
+    let airplay = names_airplay(&text("mid")) || ["type", "station", "song", "album"].iter().any(|key| names_airplay(&text(key)) && text(key).len() <= 9);
+    if !airplay && media["type"] == "station" {
+        return None;
+    }
+    let parts: Vec<_> = [text("song"), text("artist")].into_iter().filter(|part| !part.is_empty() && !names_airplay(part)).collect();
+    match parts.is_empty() {
+        true => airplay.then(|| Stream { title: "AirPlay".into(), airplay }),
+        false => Some(Stream { title: parts.join(" – "), airplay }),
+    }
 }
 
 /// Turns what the speaker answered into something to show.

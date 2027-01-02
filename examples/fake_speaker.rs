@@ -1,5 +1,5 @@
 //! Simulated HEOS speaker (with Denon's power commands on the same port), so the widget can be tried without a real one:
-//!   cargo run --example fake_speaker (add "signed-out" for one without a HEOS account)
+//!   cargo run --example fake_speaker (add "signed-out" for one without a HEOS account, "airplay" for one that plays from a phone)
 //!   DENON_ADDR=127.0.0.1:12550 cargo run
 use serde_json::{Value, json};
 use std::{
@@ -35,7 +35,9 @@ pub struct Fake {
     pub offline: bool,
     /// Plays favorites only by their place in the list.
     pub only_presets: bool,
-    /// Refuses to control the CD through HEOS, as a real one might.
+    /// What a phone plays: the answer about the media, where {} is the number of the track.
+    pub airplay: Option<&'static str>,
+    /// Refuses to control the CD or AirPlay through HEOS, as a real one might.
     pub refuses_cd: bool,
     /// None in standby. Until this time it is still starting.
     awake: Option<Instant>,
@@ -79,8 +81,16 @@ impl Fake {
         if self.awake.is_some_and(|at| Instant::now() >= at) { (&self.volume, &self.mute) } else { ("0", "on") }
     }
 
+    /// A phone starts or ends AirPlay.
+    pub fn airplay(&mut self, media: Option<&'static str>) {
+        self.airplay = media;
+        self.station = None;
+        self.play(media.is_some());
+    }
+
     fn tune(&mut self, station: Option<(String, String)>) {
         self.station = station;
+        self.airplay = None;
         self.playing = self.station.is_some();
         self.event("player_now_playing_changed");
         self.state_event("stop");
@@ -156,6 +166,15 @@ impl Fake {
         if line.starts_with("PW") {
             return self.power(line, writer);
         }
+        if self.airplay.is_some() && line.starts_with("NS9") {
+            return match line { // without an answer
+                "NS9A" => self.play(true),
+                "NS9B" => self.play(false),
+                "NS9D" => self.skip(1),
+                "NS9E" => self.skip(-1),
+                _ => {}
+            };
+        }
         if line.starts_with("BD") {
             return self.cd(line, writer);
         }
@@ -216,6 +235,10 @@ impl Fake {
                 reply(query, Value::Null);
                 self.tune(Some(station));
             }
+            "player/get_now_playing_media" if self.airplay.is_some() => {
+                let media = self.airplay.unwrap().replace("{}", &(self.track + 1).to_string());
+                reply("pid=-5", serde_json::from_str(&media).unwrap());
+            }
             "player/get_now_playing_media" if self.station.is_some() => {
                 let (id, name) = self.station.clone().unwrap();
                 // The real one may use another id here than in the list.
@@ -243,7 +266,7 @@ impl Fake {
                     "player/play_previous" => return self.skip(-1),
                     "player/set_volume" => { self.volume = value; "player_volume_changed" }
                     "player/set_mute" => { self.mute = value; "player_volume_changed" }
-                    "browse/play_input" => { self.station = None; self.input = value; "player_now_playing_changed" }
+                    "browse/play_input" => { self.station = None; self.airplay = None; self.input = value; "player_now_playing_changed" }
                     _ => return,
                 };
                 self.event(event);
@@ -256,6 +279,9 @@ impl Fake {
 fn main() {
     let fake = serve(TcpListener::bind("127.0.0.1:12550").expect("port 12550 is in use"));
     fake.lock().unwrap().signed_out = std::env::args().any(|argument| argument == "signed-out");
+    if std::env::args().any(|argument| argument == "airplay") {
+        fake.lock().unwrap().airplay(Some(r#"{"type": "station", "station": "AirPlay", "song": "Song {}", "artist": "An Artist", "mid": "", "sid": 1024}"#));
+    }
     println!("Fake speaker on 127.0.0.1:12550");
     let mut shown = 0;
     loop {

@@ -138,6 +138,9 @@ struct Panel: View {
     private func player(_ playing: Bool, _ state: SpeakerState) -> some View {
         let kind = state.station == nil ? "track" : "station"
         return HStack(spacing: 0) {
+            if state.airplay == true {
+                Image(systemName: "airplayaudio").font(.footnote).foregroundStyle(.secondary).padding(.trailing, 6).accessibilityLabel("AirPlay")
+            }
             Text(state.title ?? "")
                 .font(.footnote.weight(.medium))
                 .lineLimit(1)

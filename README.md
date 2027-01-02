@@ -23,6 +23,7 @@ GitHub builds both apps on every push: open the latest run under
 - When the input is CD, a row with the current title, previous track, play/pause and next track appears below the inputs.
 - Radio has the place of the tuner and plays internet stations. The same row then skips through your stations; search, add and remove them in the settings.
   They are your HEOS favorites, so the speaker needs to be signed in to a HEOS account (in the HEOS app). Without one, everything else works.
+- While something plays over AirPlay, the same row shows its title and controls it.
 - The settings (in the panel, or right-click the icon) hold the maximum volume and the option to use a
   floating window instead of the panel.
 - The widget never *sets* a volume above the maximum. It is 60 at first and can be set
@@ -32,7 +33,7 @@ GitHub builds both apps on every push: open the latest run under
 
 ## iPhone widget
 
-A medium Home Screen widget with power, mute, volume, inputs, the title and controls of the CD while the input is CD, and the radio
+A medium Home Screen widget with power, mute, volume, inputs, the title and controls of the CD while the input is CD, the radio and AirPlay
 (iOS 17 or later). No paid developer account is needed.
 
 1. Install Rust and Xcode, open `ios/Denon.xcodeproj`, and add your Apple ID under Xcode > Settings > Accounts.
@@ -46,7 +47,7 @@ A medium Home Screen widget with power, mute, volume, inputs, the title and cont
 - Tap the volume bar where the level should be; iOS widgets cannot have a draggable slider.
 - The app holds the settings: the maximum volume (60 at first) and the radio stations.
 - Hold the widget and tap Edit Widget to set a fixed speaker IP.
-- iOS decides when widgets refresh, so changes made elsewhere, and the next title of a CD,
+- iOS decides when widgets refresh, so changes made elsewhere, and the next title of a CD or AirPlay,
   can show up late. Every tap reads the current state; the arrow next to the power button does only that.
 - With a free Apple ID the app stops working after 7 days; press Run in Xcode again.
 - In the iOS Simulator it only talks to `cargo run --example fake_speaker`.

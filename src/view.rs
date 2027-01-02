@@ -354,6 +354,9 @@ impl Widget {
             .gap(px(12.))
             // The last icon lines up with the edge of the cards above.
             .pr(px(8.))
+            .when(state.on_airplay(), |row| {
+                row.child(div().debug_selector(|| "airplay".into()).mr(px(-4.)).flex_none().child(icon!("airplay").size(px(17.)).text_color(theme.soft)))
+            })
             .child(
                 div()
                     .debug_selector(|| "title".into())
@@ -363,9 +366,9 @@ impl Widget {
                     .truncate()
                     .child(state.now_playing().unwrap_or_default().to_owned()),
             )
-            .child(button("previous", if state.on_cd() { "Previous track" } else { "Previous station" }, icon!("previous"), Command::Skip { next: false }, cx))
+            .child(button("previous", if state.on_radio() { "Previous station" } else { "Previous track" }, icon!("previous"), Command::Skip { next: false }, cx))
             .child(button("play", label, icon, Command::Play(!playing), cx))
-            .child(button("next", if state.on_cd() { "Next track" } else { "Next station" }, icon!("next"), Command::Skip { next: true }, cx))
+            .child(button("next", if state.on_radio() { "Next station" } else { "Next track" }, icon!("next"), Command::Skip { next: true }, cx))
     }
 }
 
