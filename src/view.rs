@@ -298,8 +298,8 @@ impl Widget {
             .children(rows)
     }
 
-    /// Previous, play or pause, next.
-    fn cd(&self, playing: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The title, then previous, play or pause, next.
+    fn cd(&self, state: &State, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let button = |id: &'static str, label: &'static str, icon: Svg, command: Command, cx: &mut Context<Self>| {
             round(id.into(), 34., rgba(0x00000000), true, theme)
                 .border_color(rgba(0x00000000))
@@ -307,6 +307,7 @@ impl Widget {
                 .on_click(cx.listener(move |widget, _, _, cx| widget.send(command.clone(), cx)))
                 .child(icon.size(px(22.)).text_color(theme.text))
         };
+        let playing = state.playing;
         let (label, icon) = if playing { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
         card(theme)
             .h(px(CD_ROW))
@@ -314,8 +315,18 @@ impl Widget {
             .py_0()
             .flex_row()
             .items_center()
-            .justify_center()
-            .gap(px(26.))
+            .gap(px(12.))
+            // The last icon lines up with the edge of the cards above.
+            .pr(px(8.))
+            .child(
+                div()
+                    .debug_selector(|| "title".into())
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(state.title.clone().unwrap_or_else(|| "CD".into())),
+            )
             .child(button("previous", "Previous track", icon!("previous"), Command::Skip { next: false }, cx))
             .child(button("play", label, icon, Command::Play(!playing), cx))
             .child(button("next", "Next track", icon!("next"), Command::Skip { next: true }, cx))
@@ -398,6 +409,6 @@ impl Render for Widget {
             .text_size(px(13.))
             .child(self.sound(&state, &theme, cx))
             .child(self.inputs(&state, &theme, cx))
-            .when(state.on_cd(), |root| root.child(self.cd(state.playing, &theme, cx)))
+            .when(state.on_cd(), |root| root.child(self.cd(&state, &theme, cx)))
     }
 }

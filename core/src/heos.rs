@@ -47,6 +47,8 @@ pub struct State {
     pub current_input: Option<String>,
     /// Only kept up to date while the CD plays.
     pub playing: bool,
+    /// What the CD plays, as the speaker calls it, e.g. "Titel 1".
+    pub title: Option<String>,
     /// The widget never sets a volume above this.
     pub limit: u8,
 }
@@ -129,7 +131,11 @@ pub fn once(address: SocketAddr, limit: u8, command: Option<Command>) -> std::re
         let Some(command) = command else { return worker.settle() };
         let selects_cd = command == Command::Input(CD.into());
         let sets_playing = selects_cd || matches!(command, Command::Play(_));
+        let skips = matches!(command, Command::Skip { .. });
         let result = worker.execute(command);
+        if skips && result.is_ok() {
+            worker.await_title()?;
+        }
         if selects_cd && result.is_ok() {
             worker.state.playing = true; // the disc starts by itself, but takes several seconds
         }
@@ -303,7 +309,7 @@ impl Worker {
             self.watch_waking()?;
             if let Some(until) = self.settling {
                 self.settling = Some(until).filter(|until| Instant::now() < *until);
-                let result = self.refresh_playing();
+                let result = self.refresh_playing().and_then(|()| self.refresh_title());
                 lenient(result)?;
             }
             if let Some(command) = self.waiting.pop_front() {
@@ -363,7 +369,10 @@ impl Worker {
                     return Err(Failure::Rejected(format!("unknown input {id}")));
                 }
                 self.request("browse/play_input", &format!("pid={pid}&input={id}"))?;
-                self.change(|state| state.current_input = Some(id));
+                self.change(|state| {
+                    state.current_input = Some(id);
+                    state.title = None;
+                });
                 Ok(())
             }
             Command::Play(_) | Command::Skip { .. } if self.state.current_input.as_deref() != Some(CD) => {
@@ -524,12 +533,46 @@ impl Worker {
     }
 
     fn refresh_input(&mut self) -> Result<()> {
+        let (input, title) = self.read_media()?;
+        let cd = input.as_deref() == Some(CD);
+        self.change(|state| {
+            state.current_input = input;
+            state.title = title;
+        });
+        if cd { self.refresh_playing() } else { Ok(()) }
+    }
+
+    /// Leaves the input alone: just after a switch the speaker still reports the old one.
+    fn refresh_title(&mut self) -> Result<()> {
+        let (input, title) = self.read_media()?;
+        if input.as_deref() == Some(CD) && self.state.on_cd() {
+            self.change(|state| state.title = title);
+        }
+        Ok(())
+    }
+
+    /// After a skip: the speaker needs a moment to name the new track.
+    /// Going back to the start of the same track changes nothing, so the wait is short.
+    fn await_title(&mut self) -> Result<()> {
+        let (before, deadline) = (self.state.title.clone(), Instant::now() + Duration::from_millis(1500));
+        while self.state.title == before && Instant::now() < deadline {
+            thread::sleep(WAKING_POLL);
+            let result = self.refresh_title();
+            lenient(result)?;
+        }
+        Ok(())
+    }
+
+    /// The input, and the title if it is the CD.
+    fn read_media(&mut self) -> Result<(Option<String>, Option<String>)> {
         let reply = self.request("player/get_now_playing_media", &format!("pid={}", self.pid))?;
-        let id = reply["payload"]["mid"].as_str().unwrap_or_default();
+        let media = &reply["payload"];
+        let id = media["mid"].as_str().unwrap_or_default();
         // While a disc plays, the speaker reports "cd/cdda" instead of the input.
         let id = if id.starts_with("cd/") { Some(CD) } else { Some(id).filter(|id| id.starts_with("inputs/")) };
-        self.change(|state| state.current_input = id.map(str::to_owned));
-        if id == Some(CD) { self.refresh_playing() } else { Ok(()) }
+        // Without a track it may send the name of the input, like "Living Room - CD".
+        let title = media["song"].as_str().map(str::trim).filter(|title| id == Some(CD) && !title.is_empty() && !title.ends_with(" - CD"));
+        Ok((id.map(str::to_owned), title.map(str::to_owned)))
     }
 
     fn refresh_playing(&mut self) -> Result<()> {
@@ -620,7 +663,8 @@ impl Worker {
                 "event/player_now_playing_changed" => self.input_stale = true,
                 "event/player_state_changed" => {
                     let reported = field(&reply, "state");
-                    if self.state.on_cd() && !matches!(reported, Some("play" | "pause")) {
+                    // Also on play: a disc that just loaded gets its title around then.
+                    if self.state.on_cd() && reported != Some("pause") {
                         self.settling = Some(Instant::now() + SETTLING);
                     }
                     self.set_playing(reported, false);

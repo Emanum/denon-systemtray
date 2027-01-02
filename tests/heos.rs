@@ -234,6 +234,22 @@ fn a_playing_disc_still_counts_as_the_cd_input() {
 }
 
 #[test]
+fn follows_the_title_of_the_cd() {
+    let setup = Setup::new(40);
+    setup.speaker.send(Command::Input("inputs/cd".into()));
+    setup.speaker.send(Command::Play(true));
+    setup.until(|state| state.title.as_deref() == Some("Titel 1"));
+    setup.speaker.send(Command::Skip { next: true });
+    setup.until(|state| state.title.as_deref() == Some("Titel 2"));
+    // The disc moves on by itself.
+    setup.fake.lock().unwrap().skip(1);
+    setup.until(|state| state.title.as_deref() == Some("Titel 3"));
+    setup.speaker.send(Command::Input("inputs/tuner".into()));
+    setup.speaker.send(Command::Mute(true));
+    assert_eq!(setup.until(|state| state.muted).title, None);
+}
+
+#[test]
 fn a_false_stop_between_tracks_is_ignored_but_a_real_one_counts() {
     let setup = Setup::new(40);
     setup.speaker.send(Command::Input("inputs/cd".into()));
@@ -291,13 +307,15 @@ fn the_ios_interface_controls_the_cd() {
     assert_eq!(run("")["cd"], false);
     run("cd:play");
     fake.lock().unwrap().claims_stop = Some(Instant::now() + Duration::from_millis(800));
-    assert_eq!(run("cd:next")["cd"], true);
+    let state = run("cd:next");
+    assert_eq!((&state["cd"], &state["title"]), (&true.into(), &"Titel 2".into()));
     assert_eq!(fake.lock().unwrap().track, 1);
-    run("cd:previous");
+    assert_eq!(run("cd:previous")["title"], "Titel 1");
     assert_eq!(fake.lock().unwrap().track, 0);
     fake.lock().unwrap().claims_stop = Some(Instant::now() + Duration::from_secs(60));
     assert_eq!(run("")["cd"], false, "a disc that stays stopped is stopped");
-    assert!(run("input:inputs/tuner")["cd"].is_null());
+    assert!(run("input:inputs/tuner")["title"].is_null());
+    assert!(run("")["cd"].is_null());
     assert!(denon_ios::run(&address, 40, "cd:eject").is_err());
 }
 

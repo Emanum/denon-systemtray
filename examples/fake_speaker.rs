@@ -80,7 +80,7 @@ impl Fake {
         }
     }
 
-    fn skip(&mut self, by: i32) {
+    pub fn skip(&mut self, by: i32) {
         self.track += by;
         self.event("player_now_playing_changed");
         self.state_event("stop");
@@ -151,7 +151,10 @@ impl Fake {
             "player/get_players" => reply("", json!([{"name": "Fake Room", "pid": -5, "ip": "127.0.0.1"}])),
             "player/get_volume" => reply(&format!("pid=-5&level={}", self.sound().0), Value::Null),
             "player/get_mute" => reply(&format!("pid=-5&state={}", self.sound().1), Value::Null),
-            "player/get_now_playing_media" => reply("pid=-5", json!({"mid": if self.input == "inputs/cd" && self.playing { "cd/cdda" } else { &self.input }})),
+            "player/get_now_playing_media" => reply("pid=-5", json!({
+                "mid": if self.input == "inputs/cd" && self.playing { "cd/cdda" } else { &self.input },
+                "song": if self.input == "inputs/cd" { format!("Titel {}", self.track + 1) } else { "Fake Room - Input".into() },
+            })),
             "browse/browse" => {
                 reply("command under process&sid=-5", Value::Null);
                 let item = |id: &str, name: &str| json!({"mid": format!("inputs/{id}"), "name": format!("Fake Room - {name}")});

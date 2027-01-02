@@ -18,6 +18,8 @@ struct SpeakerState: Codable {
     let limit: Int
     /// Whether the CD plays; nil if the input is not CD.
     let cd: Bool?
+    /// What the CD plays, e.g. "Titel 1".
+    let title: String?
 
     var standby: Bool { power == false }
 
@@ -28,7 +30,7 @@ struct SpeakerState: Codable {
             Input(id: "inputs/optical_in_1", name: "Optical 1"), Input(id: "inputs/optical_in_2", name: "Optical 2"),
             Input(id: "inputs/analog_in_1", name: "Analog"),
         ],
-        input: "inputs/optical_in_1", limit: 60, cd: nil)
+        input: "inputs/optical_in_1", limit: 60, cd: nil, title: nil)
 }
 
 /// Runs the Rust code (core/src/heos.rs) through its C interface.

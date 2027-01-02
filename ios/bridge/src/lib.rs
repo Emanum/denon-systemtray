@@ -69,6 +69,6 @@ fn to_json(state: &State) -> Value {
     json!({
         "name": state.name, "power": state.power, "volume": state.volume, "muted": state.muted,
         "inputs": inputs, "input": state.current_input, "limit": state.limit,
-        "cd": state.on_cd().then_some(state.playing),
+        "cd": state.on_cd().then_some(state.playing), "title": state.title,
     })
 }

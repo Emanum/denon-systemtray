@@ -24,6 +24,7 @@ fn open(connected: bool, cx: &mut TestAppContext) -> (Entity<Model>, Sent, &mut 
             inputs: inputs.map(|id| Input { id: format!("inputs/{id}"), name: id.into() }).into(),
             current_input: None,
             playing: false,
+            title: None,
             limit: 40,
         },
         send: Box::new(move |command| log.borrow_mut().push(command)),
@@ -159,7 +160,11 @@ fn the_cd_row_shows_only_for_cd(cx: &mut TestAppContext) {
         assert!(bounds.top() > input.bottom() && bounds.bottom() <= tall(cx) - px(12.), "{id}: {bounds:?}");
         click(id, cx);
     }
+    let previous = cx.debug_bounds("previous").unwrap();
+    model.update(cx, |model, _| model.state.title = Some("A very long title that cannot possibly fit next to the buttons".into()));
     set("inputs/cd", true, cx);
+    assert_eq!(cx.debug_bounds("previous").unwrap(), previous, "a long title must not push the buttons");
+    assert!(cx.debug_bounds("title").unwrap().right() <= previous.left());
     click("play", cx);
     assert_eq!(*sent.borrow(), [Command::Skip { next: false }, Command::Play(true), Command::Skip { next: true }, Command::Play(false)]);
 

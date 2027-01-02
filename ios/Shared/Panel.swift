@@ -45,7 +45,7 @@ struct Panel: View {
                     volume(state)
                     Spacer(minLength: 0)
                     if let playing = state.cd {
-                        cd(playing)
+                        cd(playing, title: state.title)
                         Spacer(minLength: 0)
                     }
                     inputs(state)
@@ -78,6 +78,15 @@ struct Panel: View {
                 }
                 .accessibilityLabel(power ? "Turn off" : "Turn on")
             }
+            // iOS decides when widgets refresh, so this reads the speaker now.
+            Button(intent: ControlIntent("", target)) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Refresh")
             Spacer()
             if state.standby {
                 Text("Off").font(.footnote).foregroundStyle(.secondary)
@@ -125,8 +134,12 @@ struct Panel: View {
         .buttonStyle(.plain)
     }
 
-    private func cd(_ playing: Bool) -> some View {
+    private func cd(_ playing: Bool, title: String?) -> some View {
         HStack(spacing: 0) {
+            Text(title ?? "CD")
+                .font(.footnote.weight(.medium))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             cdButton("backward.fill", "Previous track", "previous")
             cdButton(playing ? "pause.fill" : "play.fill", playing ? "Pause" : "Play", playing ? "pause" : "play")
             cdButton("forward.fill", "Next track", "next")
@@ -139,7 +152,8 @@ struct Panel: View {
         Button(intent: ControlIntent("cd:\(command)", target)) {
             Image(systemName: symbol)
                 .font(.system(size: 17))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(width: 52)
+                .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(label)
