@@ -188,6 +188,7 @@ pub fn once(address: SocketAddr, limit: u8, command: Option<Command>) -> std::re
             worker.refresh_stations()?;
         }
         let selects_cd = command == Command::Input(CD.into());
+        let lists = matches!(command, Command::ReadStations | Command::FindStations(_) | Command::AddStation(_) | Command::RemoveStation(_));
         let skips = matches!(command, Command::Skip { .. });
         let sets_playing = selects_cd || matches!(command, Command::Play(_) | Command::Station(_)) || skips && worker.state.on_radio();
         let result = worker.execute(command);
@@ -199,7 +200,7 @@ pub fn once(address: SocketAddr, limit: u8, command: Option<Command>) -> std::re
         }
         lenient(result)?;
         worker.wake_up()?;
-        if sets_playing { Ok(()) } else { worker.settle() }
+        if sets_playing || lists { Ok(()) } else { worker.settle() }
     });
     let state = worker.state.clone();
     worker.disconnect();
@@ -773,10 +774,10 @@ impl Worker {
         Ok(())
     }
 
-    /// Waits while the CD or the radio claims to have stopped, until it says otherwise or that can be believed.
+    /// Waits while the CD claims to have stopped, until it says otherwise or that can be believed.
     fn settle(&mut self) -> Result<()> {
         let deadline = Instant::now() + SETTLING;
-        while self.state.on_cd() || self.state.on_radio() {
+        while self.state.on_cd() {
             let reply = self.request("player/get_play_state", &format!("pid={}", self.pid))?;
             let reported = field(&reply, "state");
             let settled = Instant::now() >= deadline;

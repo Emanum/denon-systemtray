@@ -1,5 +1,5 @@
 //! C interface to denon-core, see ios/Shared/denon.h.
-use denon_core::heos::{Command, PORT, State, once};
+use denon_core::heos::{Command, PORT, State, Station, once};
 use serde_json::{Value, json};
 use std::{
     ffi::{CStr, CString, c_char},
@@ -53,6 +53,12 @@ fn parse_command(text: &str) -> Option<Command> {
         "mute" => Command::Mute(switch()?),
         "volume" => Command::Volume(value.parse().ok()?),
         "input" => Command::Input(value.to_owned()),
+        "find" => Command::FindStations(value.to_owned()),
+        "add" => {
+            let (id, name) = value.split_once('\t')?;
+            Command::AddStation(Station { id: id.to_owned(), name: name.to_owned() })
+        }
+        "remove" => Command::RemoveStation(value.to_owned()),
         "station" => Command::Station(value.to_owned()),
         "cd" => match value {
             "play" => Command::Play(true),
@@ -67,13 +73,13 @@ fn parse_command(text: &str) -> Option<Command> {
 
 fn to_json(state: &State) -> Value {
     let inputs: Vec<_> = state.inputs.iter().map(|input| json!({"id": input.id, "name": input.name})).collect();
-    let stations = state.stations.as_ref().map(|stations| {
-        stations.iter().map(|station| json!({"id": station.id, "name": station.name})).collect::<Vec<_>>()
-    });
+    let list = |stations: &Vec<Station>| stations.iter().map(|station| json!({"id": station.id, "name": station.name})).collect::<Vec<_>>();
+    let (stations, found) = (state.stations.as_ref().map(list), list(&state.found));
     json!({
         "name": state.name, "power": state.power, "volume": state.volume, "muted": state.muted,
         "inputs": inputs, "input": state.current_input, "limit": state.limit,
         "playing": state.now_playing().map(|_| state.playing), "title": state.now_playing(),
         "station": state.station.as_ref().filter(|_| state.ready()).map(|station| &station.id), "stations": stations,
+        "found": found, "notice": state.notice,
     })
 }

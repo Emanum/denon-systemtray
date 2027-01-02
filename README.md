@@ -37,13 +37,15 @@ A medium Home Screen widget with power, mute, volume, inputs, the title and cont
 
 1. Install Rust and Xcode, open `ios/Denon.xcodeproj`, and add your Apple ID under Xcode > Settings > Accounts.
 2. For both targets (Denon and DenonWidget), choose your team under Signing & Capabilities. If Xcode says the
-   bundle identifier is taken, change `dev.emanum.denon-ios` in both; the widget's must stay the app's plus `.widget`.
+   bundle identifier is taken, change `dev.emanum.denon-ios` in both; the widget's must stay the app's plus `.widget`,
+   and the group in `ios/Denon.entitlements` must be `group.` plus the app's.
 3. Connect the iPhone, turn on Settings > Privacy & Security > Developer Mode on it, choose it in Xcode, and press Run.
    If iOS refuses to open the app, trust yourself under Settings > General > VPN & Device Management.
 4. Open the app once and allow access to the local network. Then add the Denon widget to the Home Screen.
 
 - Tap the volume bar where the level should be; iOS widgets cannot have a draggable slider.
-- Hold the widget and tap Edit Widget to set the maximum volume (60 at first) or a fixed speaker IP.
+- The app holds the settings: the maximum volume (60 at first) and the radio stations.
+- Hold the widget and tap Edit Widget to set a fixed speaker IP.
 - iOS decides when widgets refresh, so changes made elsewhere, and the next title of a CD,
   can show up late. Every tap reads the current state; the arrow next to the power button does only that.
 - With a free Apple ID the app stops working after 7 days; press Run in Xcode again.

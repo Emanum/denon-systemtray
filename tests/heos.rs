@@ -328,6 +328,7 @@ fn everything_else_works_without_a_heos_account() {
     // Also for the iPhone.
     let run = |command: &str| denon_ios::run(&setup.address.to_string(), 40, command).unwrap();
     assert!(run("")["stations"].is_null());
+    assert!(run("add:s1\tRadio One")["notice"].as_str().unwrap().contains("Sign in"));
     assert!(run("station:s1")["station"].is_null());
     assert_eq!(run("volume:30")["volume"], 30);
 }
@@ -368,6 +369,12 @@ fn the_ios_interface_plays_the_radio() {
     assert_eq!(run("cd:play")["playing"], true);
     assert_eq!(run("")["station"], "s3");
     assert!(run("input:inputs/tuner")["station"].is_null());
+
+    let found = run("find:news")["found"].clone();
+    assert_eq!((&found[0]["id"], &found[0]["name"]), (&"s4".into(), &"News 24".into()));
+    assert_eq!(run("add:s4\tNews 24")["stations"].as_array().unwrap().len(), 4);
+    assert_eq!(run("remove:s4")["stations"].as_array().unwrap().len(), 3);
+    assert_eq!(run("find:nothing like this")["notice"], "Nothing found");
 }
 
 #[test]

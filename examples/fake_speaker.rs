@@ -1,5 +1,5 @@
 //! Simulated HEOS speaker (with Denon's power commands on the same port), so the widget can be tried without a real one:
-//!   cargo run --example fake_speaker
+//!   cargo run --example fake_speaker (add "signed-out" for one without a HEOS account)
 //!   DENON_ADDR=127.0.0.1:12550 cargo run
 use serde_json::{Value, json};
 use std::{
@@ -255,6 +255,7 @@ impl Fake {
 #[allow(dead_code)]
 fn main() {
     let fake = serve(TcpListener::bind("127.0.0.1:12550").expect("port 12550 is in use"));
+    fake.lock().unwrap().signed_out = std::env::args().any(|argument| argument == "signed-out");
     println!("Fake speaker on 127.0.0.1:12550");
     let mut shown = 0;
     loop {

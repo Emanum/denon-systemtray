@@ -25,7 +25,10 @@ struct Configuration: WidgetConfigurationIntent {
     @Parameter(title: "Speaker IP (optional)")
     var address: String?
 
-    var target: Target { Target(address: address ?? "", limit: limit.rawValue) }
+    /// Only the address shows: the maximum volume moved to the app, but what was set here still counts until then.
+    static var parameterSummary: some ParameterSummary { Summary { \.$address } }
+
+    var target: Target { Target(address: address ?? "", limit: MaximumVolumeSetting.current(widget: limit.rawValue)) }
 }
 
 struct Entry: TimelineEntry {

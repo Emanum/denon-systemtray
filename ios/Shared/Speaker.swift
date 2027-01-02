@@ -24,6 +24,10 @@ struct SpeakerState: Codable {
     let station: String?
     /// The HEOS favorites; nil if the speaker was not asked, or has no HEOS account.
     var stations: [Input]?
+    /// What a search found.
+    var found: [Input] = []
+    /// Why something about the stations did not work.
+    var notice: String?
 
     var standby: Bool { power == false }
 
@@ -35,6 +39,37 @@ struct SpeakerState: Codable {
             Input(id: "inputs/analog_in_1", name: "Analog"),
         ],
         input: "inputs/optical_in_1", limit: 60, playing: nil, title: nil, station: nil, stations: [Input(id: "s1", name: "Radio")])
+}
+
+/// The maximum volume, shared by the app and the widget.
+enum MaximumVolumeSetting {
+    static let range = 10...100
+    private static let key = "limit"
+    /// Whether it was set in the app.
+    private static let chosen = "limitChosen"
+
+    /// The app and the widget can only share storage through a group, named like the app.
+    private static let store: UserDefaults = {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        return UserDefaults(suiteName: "group." + (id.hasSuffix(".widget") ? String(id.dropLast(7)) : id)) ?? .standard
+    }()
+
+    static var current: Int? {
+        (store.object(forKey: key) as? Int).map { min(max($0, range.lowerBound), range.upperBound) }
+    }
+
+    static func choose(_ limit: Int) {
+        store.set(limit, forKey: key)
+        store.set(true, forKey: chosen)
+    }
+
+    /// Before the app had this setting, every widget had its own. The lowest one counts until the app sets another.
+    static func current(widget: Int) -> Int {
+        if store.bool(forKey: chosen), let current { return current }
+        let lowest = min(current ?? widget, widget)
+        if lowest != current { store.set(lowest, forKey: key) }
+        return lowest
+    }
 }
 
 /// Runs the Rust code (core/src/heos.rs) through its C interface.

@@ -20,12 +20,12 @@ struct ControlIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        Speaker.keep(await Speaker.run(command, address: address, limit: limit), address: address)
+        Speaker.keep(await Speaker.run(command, address: address, limit: MaximumVolumeSetting.current(widget: limit)), address: address)
         return .result() // the widget then shows the new state
     }
 }
 
-/// From the widget's own settings (Edit Widget).
+/// The speaker and the maximum volume of a widget.
 struct Target {
     var address = ""
     var limit = 60
