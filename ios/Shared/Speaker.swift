@@ -16,6 +16,8 @@ struct SpeakerState: Codable {
     let inputs: [Input]
     let input: String?
     let limit: Int
+    /// Whether the CD plays; nil if the input is not CD.
+    let cd: Bool?
 
     var standby: Bool { power == false }
 
@@ -26,12 +28,35 @@ struct SpeakerState: Codable {
             Input(id: "inputs/optical_in_1", name: "Optical 1"), Input(id: "inputs/optical_in_2", name: "Optical 2"),
             Input(id: "inputs/analog_in_1", name: "Analog"),
         ],
-        input: "inputs/optical_in_1", limit: 60)
+        input: "inputs/optical_in_1", limit: 60, cd: nil)
 }
 
 /// Runs the Rust code (core/src/heos.rs) through its C interface.
 enum Speaker {
     private static let saved = "speaker"
+
+    private static let latest = "latest"
+
+    private struct Latest: Codable {
+        let state: SpeakerState
+        let address: String
+        let date: Date
+    }
+
+    /// Keeps the state after a tap for the widget update that follows it: the speaker itself
+    /// still reports the old input for a few seconds.
+    static func keep(_ state: SpeakerState?, address: String) {
+        let latest = state.map { Latest(state: $0, address: address, date: .now) }
+        UserDefaults.standard.set(latest.flatMap { try? JSONEncoder().encode($0) }, forKey: self.latest)
+    }
+
+    static func kept(address: String, limit: Int) -> SpeakerState? {
+        guard let data = UserDefaults.standard.data(forKey: latest),
+              let latest = try? JSONDecoder().decode(Latest.self, from: data),
+              latest.address == address, latest.state.limit == limit,
+              (0..<5).contains(Date.now.timeIntervalSince(latest.date)) else { return nil }
+        return latest.state
+    }
 
     /// Runs a command ("" only reads) and returns the state after it, or nil if no speaker answers.
     /// `address` is what the user entered; if empty, the speaker is searched for and remembered.

@@ -19,6 +19,8 @@ pub struct Fake {
     input: String,
     playing: bool,
     pub track: i32,
+    /// Until then it claims that a playing disc has stopped.
+    pub claims_stop: Option<Instant>,
     /// Refuses to control the CD through HEOS, as a real one might.
     pub refuses_cd: bool,
     /// None in standby. Until this time it is still starting.
@@ -141,7 +143,11 @@ impl Fake {
             "player/set_play_state" | "player/play_next" | "player/play_previous" if self.refuses_cd => {
                 let _ = write!(writer, "{}\r\n", json!({"heos": {"command": command, "result": "fail", "message": "eid=9&text=Not supported"}}));
             }
-            "player/get_play_state" => reply(&format!("pid=-5&state={}", if self.playing { "play" } else { "pause" }), Value::Null),
+            "player/get_play_state" => reply(&format!("pid=-5&state={}", match self.claims_stop {
+                Some(until) if Instant::now() < until => "stop",
+                _ if self.playing => "play",
+                _ => "pause",
+            }), Value::Null),
             "player/get_players" => reply("", json!([{"name": "Fake Room", "pid": -5, "ip": "127.0.0.1"}])),
             "player/get_volume" => reply(&format!("pid=-5&level={}", self.sound().0), Value::Null),
             "player/get_mute" => reply(&format!("pid=-5&state={}", self.sound().1), Value::Null),

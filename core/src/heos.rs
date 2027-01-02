@@ -126,14 +126,21 @@ pub fn once(address: SocketAddr, limit: u8, command: Option<Command>) -> std::re
     let (lines, inbox) = channel();
     let mut worker = Worker::new(inbox, lines, limit, Box::new(|_| {}));
     let result = worker.open(address).and_then(|()| {
-        let Some(command) = command else { return Ok(()) };
+        let Some(command) = command else { return worker.settle() };
+        let selects_cd = command == Command::Input(CD.into());
+        let sets_playing = selects_cd || matches!(command, Command::Play(_));
         let result = worker.execute(command);
+        if selects_cd && result.is_ok() {
+            worker.state.playing = true; // the disc starts by itself, but takes several seconds
+        }
         lenient(result)?;
-        worker.wake_up()
+        worker.wake_up()?;
+        if sets_playing { Ok(()) } else { worker.settle() }
     });
+    let state = worker.state.clone();
     worker.disconnect();
     match result {
-        Ok(()) => Ok(worker.state),
+        Ok(()) => Ok(state),
         Err(Failure::Disconnected(why) | Failure::Rejected(why)) => Err(why),
     }
 }
@@ -528,6 +535,22 @@ impl Worker {
     fn refresh_playing(&mut self) -> Result<()> {
         let reply = self.request("player/get_play_state", &format!("pid={}", self.pid))?;
         self.set_playing(field(&reply, "state"), self.settling.is_none());
+        Ok(())
+    }
+
+    /// Waits while the CD claims to have stopped, until it says otherwise or that can be believed.
+    fn settle(&mut self) -> Result<()> {
+        let deadline = Instant::now() + SETTLING;
+        while self.state.on_cd() {
+            let reply = self.request("player/get_play_state", &format!("pid={}", self.pid))?;
+            let reported = field(&reply, "state");
+            let settled = Instant::now() >= deadline;
+            self.set_playing(reported, settled);
+            if settled || matches!(reported, Some("play" | "pause")) {
+                break;
+            }
+            thread::sleep(WAKING_POLL);
+        }
         Ok(())
     }
 

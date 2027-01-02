@@ -53,6 +53,13 @@ fn parse_command(text: &str) -> Option<Command> {
         "mute" => Command::Mute(switch()?),
         "volume" => Command::Volume(value.parse().ok()?),
         "input" => Command::Input(value.to_owned()),
+        "cd" => match value {
+            "play" => Command::Play(true),
+            "pause" => Command::Play(false),
+            "next" => Command::Skip { next: true },
+            "previous" => Command::Skip { next: false },
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -62,5 +69,6 @@ fn to_json(state: &State) -> Value {
     json!({
         "name": state.name, "power": state.power, "volume": state.volume, "muted": state.muted,
         "inputs": inputs, "input": state.current_input, "limit": state.limit,
+        "cd": state.on_cd().then_some(state.playing),
     })
 }

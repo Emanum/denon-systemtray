@@ -30,7 +30,7 @@ GitHub builds both apps on every push: open the latest run under
 
 ## iPhone widget
 
-A medium Home Screen widget with power, mute, volume, and inputs (iOS 17 or later). No paid developer account is needed.
+A medium Home Screen widget with power, mute, volume, inputs, and CD controls while the input is CD (iOS 17 or later). No paid developer account is needed.
 
 1. Install Rust and Xcode, open `ios/Denon.xcodeproj`, and add your Apple ID under Xcode > Settings > Accounts.
 2. For both targets (Denon and DenonWidget), choose your team under Signing & Capabilities. If Xcode says the

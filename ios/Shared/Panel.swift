@@ -20,8 +20,8 @@ struct ControlIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        _ = await Speaker.run(command, address: address, limit: limit)
-        return .result() // the widget then reads the new state
+        Speaker.keep(await Speaker.run(command, address: address, limit: limit), address: address)
+        return .result() // the widget then shows the new state
     }
 }
 
@@ -40,10 +40,14 @@ struct Panel: View {
         if let state {
             VStack(spacing: 0) {
                 header(state)
-                Spacer(minLength: 2)
+                Spacer(minLength: 0)
                 Group {
                     volume(state)
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 0)
+                    if let playing = state.cd {
+                        cd(playing)
+                        Spacer(minLength: 0)
+                    }
                     inputs(state)
                 }
                 // Not disabled: tapping a disabled button would open the app. In standby the Rust code refuses these.
@@ -81,7 +85,7 @@ struct Panel: View {
                 Text("\(state.volume)").font(.title3.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
             }
         }
-        .frame(height: 28)
+        .frame(height: state.cd == nil ? 28 : 24)
         .buttonStyle(.plain)
     }
 
@@ -117,20 +121,42 @@ struct Panel: View {
             .contentShape(Rectangle())
             Image(systemName: "speaker.wave.3.fill").font(.system(size: 14)).accessibilityHidden(true)
         }
-        .frame(height: 34)
+        .frame(height: state.cd == nil ? 34 : 26)
         .buttonStyle(.plain)
     }
 
+    private func cd(_ playing: Bool) -> some View {
+        HStack(spacing: 0) {
+            cdButton("backward.fill", "Previous track", "previous")
+            cdButton(playing ? "pause.fill" : "play.fill", playing ? "Pause" : "Play", playing ? "pause" : "play")
+            cdButton("forward.fill", "Next track", "next")
+        }
+        .frame(height: 30)
+        .buttonStyle(.plain)
+    }
+
+    private func cdButton(_ symbol: String, _ label: String, _ command: String) -> some View {
+        Button(intent: ControlIntent("cd:\(command)", target)) {
+            Image(systemName: symbol)
+                .font(.system(size: 17))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
+    }
+
     private func inputs(_ state: SpeakerState) -> some View {
-        HStack(alignment: .top, spacing: 0) {
+        // Smaller while the CD row needs room.
+        let size: CGFloat = state.cd == nil ? 34 : 24
+        return HStack(alignment: .top, spacing: 0) {
             ForEach(state.inputs.prefix(5), id: \.self) { input in
                 let selected = !state.standby && input.id == state.input
                 Button(intent: ControlIntent("input:\(input.id)", target)) {
-                    VStack(spacing: 3) {
+                    VStack(spacing: state.cd == nil ? 3 : 1) {
                         Image(systemName: icon(input.id))
-                            .font(.system(size: 15, weight: .medium))
+                            .font(.system(size: state.cd == nil ? 15 : 12, weight: .medium))
                             .foregroundStyle(selected ? Color.white : .primary)
-                            .frame(width: 34, height: 34)
+                            .frame(width: size, height: size)
                             .background(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary.opacity(0.12)), in: Circle())
                         Text(input.name)
                             .font(.system(size: 10))

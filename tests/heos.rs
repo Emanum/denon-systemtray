@@ -10,7 +10,7 @@ use std::{
     io::Write,
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{Arc, Mutex, mpsc::{Receiver, channel}},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct Setup {
@@ -270,6 +270,35 @@ fn the_ios_bridge_controls_the_speaker() {
     assert_eq!((&state["power"], &state["volume"], &state["muted"]), (&true.into(), &40.into(), &false.into()));
     assert!(denon_ios::run(&address, 40, "volume:loud").is_err());
     assert!(denon_ios::run("nonsense", 40, "").is_err());
+}
+
+#[test]
+fn the_ios_interface_controls_the_cd() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let fake = fake_speaker::serve(listener);
+    let run = |command: &str| denon_ios::run(&address, 40, command).unwrap();
+    assert!(run("")["cd"].is_null());
+    run("cd:next");
+    assert_eq!(fake.lock().unwrap().track, 0, "only works on the CD");
+
+    // The disc is still loading, but will play.
+    let state = run("input:inputs/cd");
+    assert_eq!((&state["input"], &state["cd"]), (&"inputs/cd".into(), &true.into()));
+    assert_eq!(run("cd:play")["cd"], true);
+    assert_eq!(run("")["input"], "inputs/cd");
+    assert_eq!(run("cd:pause")["cd"], false);
+    assert_eq!(run("")["cd"], false);
+    run("cd:play");
+    fake.lock().unwrap().claims_stop = Some(Instant::now() + Duration::from_millis(800));
+    assert_eq!(run("cd:next")["cd"], true);
+    assert_eq!(fake.lock().unwrap().track, 1);
+    run("cd:previous");
+    assert_eq!(fake.lock().unwrap().track, 0);
+    fake.lock().unwrap().claims_stop = Some(Instant::now() + Duration::from_secs(60));
+    assert_eq!(run("")["cd"], false, "a disc that stays stopped is stopped");
+    assert!(run("input:inputs/tuner")["cd"].is_null());
+    assert!(denon_ios::run(&address, 40, "cd:eject").is_err());
 }
 
 #[test]
